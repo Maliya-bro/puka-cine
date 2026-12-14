@@ -357,7 +357,7 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
 }
 
 // =========================================================================
-// 2A. LINUX REAL BROWSER SECTION - MOVIE SINGLE TAB (ORIGINAL UNTOUCHED)
+// 2A. LINUX REAL BROWSER SECTION - MOVIE SINGLE TAB (BUTTON CLICK FIXED)
 // =========================================================================
 
 async function getUltimateR2Link(driveUrl, reqId) {
@@ -459,7 +459,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
         log(`BROWSER:${reqId}`, `📄 Page DOM loaded. Current Title: "${await page.title()}"`);
 
         log(`BROWSER:${reqId}`, `⏳ Waiting for loading screen / Turnstile to finish...`);
-        for (let w = 0; w < 12; w++) {
+        for (let w = 0; w < 15; w++) {
             await delay(1000);
             try {
                 const titleNow = await page.title();
@@ -471,78 +471,106 @@ async function getUltimateR2Link(driveUrl, reqId) {
                 log(`BROWSER:${reqId}`, `🔄 Page navigating/redirecting at ${w + 1}s, waiting...`);
             }
         }
-        await delay(1500);
+        await delay(2000);
 
-        const scanResult = await page.evaluate(() => {
-            const buttons = Array.from(document.querySelectorAll('.button.direct-download, a.direct-download, button.direct-download'));
-            const details = buttons.map((btn, idx) => {
-                const style = window.getComputedStyle(btn);
-                const rect = btn.getBoundingClientRect();
-                const isVisible =
-                    style.display !== 'none' &&
-                    style.visibility !== 'hidden' &&
-                    parseFloat(style.opacity || '1') > 0.1 &&
-                    style.pointerEvents !== 'none' &&
-                    rect.width > 20 &&
-                    rect.height > 10;
+        // FIXED BUTTON SCAN & CLICK
+        for (let attempt = 1; attempt <= 4; attempt++) {
+            if (ultimateMediaUrl) break;
+
+            const scanResult = await page.evaluate(() => {
+                const isVisibleEl = (btn) => {
+                    const style = window.getComputedStyle(btn);
+                    const rect = btn.getBoundingClientRect();
+                    const isFake =
+                        style.position === 'absolute' ||
+                        (style.clipPath && style.clipPath.includes('inset')) ||
+                        parseInt(style.zIndex || '0') < 0 ||
+                        (style.transform && (style.transform.includes('scale(0)') || style.transform.includes('translate(-100vw'))) ||
+                        parseFloat(style.fontSize) === 0;
+
+                    return (
+                        !isFake &&
+                        style.display !== 'none' &&
+                        style.visibility !== 'hidden' &&
+                        parseFloat(style.opacity || '1') > 0.1 &&
+                        style.pointerEvents !== 'none' &&
+                        rect.width > 20 &&
+                        rect.height > 10
+                    );
+                };
+
+                let buttons = Array.from(document.querySelectorAll('.button.direct-download, a.direct-download, button.direct-download'));
+                if (buttons.length === 0) {
+                    buttons = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, a[href*="download"], button[id*="download"]'));
+                }
+
+                const details = buttons.map((btn, idx) => {
+                    const rect = btn.getBoundingClientRect();
+                    return {
+                        idx,
+                        text: (btn.innerText || btn.textContent || '').trim().replace(/\s+/g, ' '),
+                        href: btn.getAttribute('href') || '',
+                        id: btn.id || '',
+                        isVisible: isVisibleEl(btn),
+                        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+                    };
+                });
+
+                const visibleBtns = details.filter(d => d.isVisible);
+                const preferred =
+                    visibleBtns.find(d => /direct|download/i.test(d.text) && !/telegram|ads|fast/i.test(d.text)) ||
+                    visibleBtns[0] ||
+                    null;
+
+                if (preferred) {
+                    const targetEl = buttons[preferred.idx];
+                    targetEl.scrollIntoView({ behavior: 'instant', block: 'center' });
+                    const newRect = targetEl.getBoundingClientRect();
+                    preferred.rect = { x: newRect.x, y: newRect.y, width: newRect.width, height: newRect.height };
+
+                    const centerX = newRect.x + newRect.width / 2;
+                    const centerY = newRect.y + newRect.height / 2;
+                    let topEl = document.elementFromPoint(centerX, centerY);
+                    let guard = 0;
+                    while (topEl && topEl !== targetEl && !targetEl.contains(topEl) && guard < 5) {
+                        topEl.style.pointerEvents = 'none';
+                        topEl.style.display = 'none';
+                        topEl = document.elementFromPoint(centerX, centerY);
+                        guard++;
+                    }
+
+                    try { targetEl.click(); } catch (e) {}
+                }
 
                 return {
-                    idx,
-                    text: (btn.innerText || '').trim().replace(/\s+/g, ' '),
-                    href: btn.getAttribute('href') || '',
-                    id: btn.id || '',
-                    isVisible,
-                    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+                    total: buttons.length,
+                    visibleCount: visibleBtns.length,
+                    visibleSummary: visibleBtns.map(v => `[${v.idx}] "${v.text}" (href=${v.href})`),
+                    chosen: preferred
                 };
             });
 
-            const visibleBtns = details.filter(d => d.isVisible);
-            const preferred =
-                visibleBtns.find(d => /direct|download/i.test(d.text) && !/telegram|ads|fast/i.test(d.text)) ||
-                visibleBtns[0] ||
-                null;
+            log(`BROWSER:${reqId}`, `📊 Attempt ${attempt} Buttons: Total=${scanResult.total}, Visible=${scanResult.visibleCount} -> ${JSON.stringify(scanResult.visibleSummary)}`);
 
-            if (preferred) {
-                const targetEl = buttons[preferred.idx];
-                targetEl.scrollIntoView({ behavior: 'instant', block: 'center' });
-                const newRect = targetEl.getBoundingClientRect();
-                preferred.rect = { x: newRect.x, y: newRect.y, width: newRect.width, height: newRect.height };
+            if (scanResult.chosen) {
+                await delay(600);
+                const box = scanResult.chosen.rect;
+                const clickX = Math.round(box.x + (box.width / 2));
+                const clickY = Math.round(box.y + (box.height / 2));
 
-                const centerX = newRect.x + newRect.width / 2;
-                const centerY = newRect.y + newRect.height / 2;
-                const topEl = document.elementFromPoint(centerX, centerY);
-                if (topEl && topEl !== targetEl && !targetEl.contains(topEl)) {
-                    topEl.style.pointerEvents = 'none';
-                    topEl.style.display = 'none';
-                }
+                log(`BROWSER:${reqId}`, `🖱️  Clicking chosen button [${scanResult.chosen.idx}] "${scanResult.chosen.text}" at X:${clickX}, Y:${clickY}...`);
+                await page.mouse.move(clickX, clickY, { steps: 10 });
+                await delay(200);
+                await page.mouse.down();
+                await delay(100);
+                await page.mouse.up();
+                log(`BROWSER:${reqId}`, `✅ Mouse click dispatched`);
+                break;
+            } else {
+                const bodySnippet = await page.evaluate(() => document.body.innerText.substring(0, 250).replace(/\n/g, ' '));
+                log(`BROWSER:${reqId}`, `❌ Attempt ${attempt}: No valid visible download button found! Page text: "${bodySnippet}"`);
+                await delay(2000);
             }
-
-            return {
-                total: buttons.length,
-                visibleCount: visibleBtns.length,
-                visibleSummary: visibleBtns.map(v => `[${v.idx}] "${v.text}" (href=${v.href})`),
-                chosen: preferred
-            };
-        });
-
-        log(`BROWSER:${reqId}`, `📊 Buttons: Total=${scanResult.total}, Visible=${scanResult.visibleCount} -> ${JSON.stringify(scanResult.visibleSummary)}`);
-
-        if (scanResult.chosen) {
-            await delay(800);
-            const box = scanResult.chosen.rect;
-            const clickX = Math.round(box.x + (box.width / 2));
-            const clickY = Math.round(box.y + (box.height / 2));
-
-            log(`BROWSER:${reqId}`, `🖱️  Clicking chosen button [${scanResult.chosen.idx}] "${scanResult.chosen.text}" at X:${clickX}, Y:${clickY}...`);
-            await page.mouse.move(clickX, clickY, { steps: 10 });
-            await delay(200);
-            await page.mouse.down();
-            await delay(100);
-            await page.mouse.up();
-            log(`BROWSER:${reqId}`, `✅ Mouse click dispatched`);
-        } else {
-            const bodySnippet = await page.evaluate(() => document.body.innerText.substring(0, 250).replace(/\n/g, ' '));
-            log(`BROWSER:${reqId}`, `❌ No valid visible download button found! Page text: "${bodySnippet}"`);
         }
 
         log(`BROWSER:${reqId}`, `⏳ Polling for R2 link (max 30s)...`);
@@ -593,7 +621,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
 }
 
 // =========================================================================
-// 2B. LINUX REAL BROWSER SECTION - TV SHOW BATCH 4-TAB POOL (ORIGINAL UNTOUCHED)
+// 2B. LINUX REAL BROWSER SECTION - TV SHOW BATCH 4-TAB POOL (BUTTON CLICK FIXED)
 // =========================================================================
 
 async function setupAndNavigateTab(browser, task, reqId) {
@@ -692,17 +720,20 @@ async function findAndRealClickTvButton(state, reqId) {
     try {
         await page.bringToFront();
 
-        for (let w = 0; w < 6; w++) {
+        for (let w = 0; w < 8; w++) {
             const titleNow = await page.title().catch(() => '');
             if (titleNow && !titleNow.toLowerCase().includes('loading')) {
                 break;
             }
             await delay(1000);
         }
-        await delay(800);
+        await delay(1200);
 
         const scanResult = await page.evaluate(() => {
-            const buttons = Array.from(document.querySelectorAll('#dl-links .button.direct-download, .button.direct-download, a.direct-download, button.direct-download'));
+            let buttons = Array.from(document.querySelectorAll('#dl-links .button.direct-download, .button.direct-download, a.direct-download, button.direct-download'));
+            if (buttons.length === 0) {
+                buttons = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, a[href*="download"], button[id*="download"]'));
+            }
 
             const details = buttons.map((btn, idx) => {
                 const style = window.getComputedStyle(btn);
@@ -726,7 +757,7 @@ async function findAndRealClickTvButton(state, reqId) {
 
                 return {
                     idx,
-                    text: (btn.innerText || '').trim().replace(/\s+/g, ' '),
+                    text: (btn.innerText || btn.textContent || '').trim().replace(/\s+/g, ' '),
                     isVisible,
                     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
                 };
@@ -757,6 +788,8 @@ async function findAndRealClickTvButton(state, reqId) {
                     topEl = document.elementFromPoint(centerX, centerY);
                     attempts++;
                 }
+
+                try { targetEl.click(); } catch (e) {}
             }
 
             return { chosen: preferred };
