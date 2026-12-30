@@ -650,7 +650,7 @@ async function installPreloadHardening(client) {
                         window.location.assign(url);
                         return window;
                     }
-                    return nativeOpen.call(this, url, target, features);
+                    return null;
                 };
             })();
         `
@@ -659,13 +659,35 @@ async function installPreloadHardening(client) {
 
 async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BROWSER') {
     const decoyList = Array.from(decoyIds);
+    const pageHost = new URL(page.url()).hostname;
 
     for (let attempt = 1; attempt <= 8; attempt++) {
-        const scan = await page.evaluate((decoys) => {
+        const scan = await page.evaluate((decoys, currentHost) => {
             const decoySet = new Set(decoys);
+
+            // Neutralize full-screen invisible ad overlays before scanning
+            for (const node of Array.from(document.querySelectorAll('div, a, iframe, section'))) {
+                const s = getComputedStyle(node);
+                const r = node.getBoundingClientRect();
+                const id = (node.id || '').toLowerCase();
+                const cls = (typeof node.className === 'string' ? node.className : '').toLowerCase();
+                const isAdFrame = node.tagName === 'IFRAME' && !/turnstile|cloudflare/i.test(`${id} ${cls} ${node.src || ''}`);
+                const isOverlay = (s.position === 'fixed' || s.position === 'sticky') &&
+                    r.width > window.innerWidth * 0.6 &&
+                    r.height > window.innerHeight * 0.6 &&
+                    !node.closest('#dl-links');
+
+                if (isAdFrame || isOverlay || /ad|ads|pop|banner|sponsor|vignette|interstitial/i.test(`${id} ${cls}`) && !node.closest('#dl-links')) {
+                    if (node.tagName === 'IFRAME' || isOverlay) {
+                        node.style.pointerEvents = 'none';
+                        if (isOverlay && Number(s.opacity || 1) < 0.2) node.style.display = 'none';
+                    }
+                }
+            }
+
             const rawNodes = Array.from(
                 document.querySelectorAll(
-                    '#dl-links a, #dl-links button, #dl-links [role="button"], a[href*="download"], button[id*="download"]'
+                    '#dl-links a, #dl-links button, #dl-links [role="button"], .button.direct-download, a.direct-download, button.direct-download'
                 )
             );
 
@@ -695,18 +717,30 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
                     continue;
                 }
 
+                // Reject external ad/tracking URLs
+                if (href && /^https?:\/\//i.test(href)) {
+                    try {
+                        const h = new URL(href).hostname;
+                        const sameSite = h === currentHost || h.endsWith('csplayer2.space') || h.includes('cloudflarestorage') || h.includes('r2.dev');
+                        if (!sameSite) continue;
+                    } catch {
+                        continue;
+                    }
+                }
+
                 const blob = `${id} ${cls} ${text} ${href}`.toLowerCase();
-                if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy/.test(blob)) {
+                if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy|aff_|utm_|clickid|doubleclick|googlesyndication/.test(blob)) {
                     continue;
                 }
 
                 let score = 0;
-                if (el.closest('#dl-links')) score += 40;
-                if (/direct-download/.test(cls)) score += 35;
-                if (/direct\s*download|download\s*now|download/i.test(text)) score += 30;
+                if (el.closest('#dl-links')) score += 60;
+                if (/direct-download/.test(cls)) score += 50;
+                if (/direct\s*download/i.test(text)) score += 45;
+                if (/download\s*now|download/i.test(text)) score += 25;
                 if (/r2|cloudflare|server|mirror|mp4|mkv|zip/i.test(blob)) score += 20;
-                if (href && !href.startsWith('#') && !href.startsWith('javascript:')) score += 15;
-                if (/fast|vip|turbo/i.test(text)) score -= 25;
+                if (href && (href.startsWith('#') || href.startsWith('javascript:') || href.includes('csplayer2.space'))) score += 15;
+                if (/fast|vip|turbo|cloud\s*dl|mirror\s*ad/i.test(text)) score -= 40;
 
                 scored.push({
                     el,
@@ -719,10 +753,18 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
 
             scored.sort((a, b) => b.score - a.score);
             const best = scored[0];
-            if (!best) return { found: false };
+            if (!best || best.score < 25) return { found: false };
 
             best.el.scrollIntoView({ block: 'center', behavior: 'instant' });
             const r = best.el.getBoundingClientRect();
+            const cx = r.left + r.width * (0.35 + Math.random() * 0.3);
+            const cy = r.top + r.height * (0.35 + Math.random() * 0.3);
+
+            // Verify the element at center is the button itself or inside #dl-links
+            const hit = document.elementFromPoint(cx, cy);
+            if (hit && hit !== best.el && !best.el.contains(hit) && !hit.closest('#dl-links')) {
+                return { found: false, blockedBy: hit.tagName };
+            }
 
             return {
                 found: true,
@@ -730,10 +772,10 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
                 id: best.id,
                 text: best.text,
                 href: best.href,
-                x: r.left + r.width * (0.35 + Math.random() * 0.3),
-                y: r.top + r.height * (0.35 + Math.random() * 0.3)
+                x: cx,
+                y: cy
             };
-        }, decoyList);
+        }, decoyList, pageHost);
 
         if (scan.found) {
             log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text}`);
@@ -766,7 +808,7 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
             return scan;
         }
 
-        log(`${tag}:${reqId}`, `⏳ Scanning DL button... attempt ${attempt}/8`);
+        log(`${tag}:${reqId}`, `⏳ Scanning DL button... attempt ${attempt}/8${scan.blockedBy ? ` (blocked by ${scan.blockedBy})` : ''}`);
         await delay(randInt(1500, 2600));
     }
 
@@ -791,6 +833,9 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
             ) {
                 setUrl(url);
                 log(`${tag}:${reqId}`, `🎯 Popup/Tab URL captured.`);
+            } else if (url && !url.includes('csplayer2.space') && !url.includes('about:blank')) {
+                const targetPage = await target.page().catch(() => null);
+                if (targetPage) await targetPage.close().catch(() => {});
             }
         } catch {}
     });
