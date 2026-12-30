@@ -479,8 +479,72 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
 }
 
 // =========================================================================
-// 2. REAL BROWSER HELPERS (CDP HARDENING + DECOY-FILTERED MOUSE CLICK)
+// 2. REAL BROWSER HELPERS (LINUX LAUNCH + CDP HARDENING + MOUSE CLICK)
 // =========================================================================
+
+async function launchRealChrome(reqId, tag = 'BROWSER') {
+    const isLinux = process.platform === 'linux';
+    const launchFlags = isLinux
+        ? [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--disable-software-rasterizer',
+            '--no-zygote',
+            '--disable-extensions',
+            '--disable-background-networking',
+            '--disable-sync',
+            '--mute-audio',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-blink-features=AutomationControlled',
+            `--window-size=${WIN_W},${WIN_H}`
+        ]
+        : CHROME_FLAGS;
+
+    const chromeExe = isLinux ? '/usr/bin/google-chrome' : CHROME_PATH;
+    if (!chromeExe || !fs.existsSync(chromeExe)) {
+        throw new Error(`Google Chrome not found at ${chromeExe || 'default paths'}.`);
+    }
+
+    const connectOpts = isLinux
+        ? {
+            headless: false,
+            turnstile: true,
+            disableXvfb: true,
+            args: launchFlags,
+            customConfig: {
+                chromePath: chromeExe,
+                chromeFlags: launchFlags,
+                port: 9222,
+                logLevel: 'info'
+            }
+        }
+        : {
+            headless: false,
+            turnstile: true,
+            args: launchFlags,
+            customConfig: {
+                chromePath: chromeExe,
+                chromeFlags: launchFlags,
+                userDataDir: prepareProfileDir().dir,
+                port: randInt(20000, 39000),
+                logLevel: 'error'
+            }
+        };
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            log(`${tag}:${reqId}`, `🤖 Launching Chrome (${chromeExe}) [attempt ${attempt}]...`);
+            return await connect(connectOpts);
+        } catch (err) {
+            log(`${tag}-ERR:${reqId}`, `⚠️ Connect failed on attempt ${attempt}: ${err.message}`);
+            if (attempt === 2) throw err;
+            await delay(1500);
+        }
+    }
+}
 
 async function humanMove(page, targetX, targetY) {
     const steps = randInt(14, 28);
@@ -794,33 +858,13 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
 // =========================================================================
 
 async function getUltimateR2Link(driveUrl, reqId) {
-    if (!CHROME_PATH) {
-        throw new Error('Google Chrome not found. Install Chrome or set CHROME_PATH.');
-    }
-
     driveUrl = normalizeDriveUrl(driveUrl);
-    const profile = prepareProfileDir();
+    const profile = process.platform === 'linux' ? { dir: null, cleanup: false } : prepareProfileDir();
     let browser;
     let ultimateMediaUrl = null;
-    const debugPort = randInt(20000, 39000);
 
     try {
-        log(`BROWSER:${reqId}`, `🤖 Launching Chrome: ${CHROME_PATH}`);
-
-        const connection = await connect({
-            headless: false,
-            turnstile: true,
-            disableXvfb: process.platform === 'linux',
-            args: CHROME_FLAGS,
-            customConfig: {
-                chromePath: CHROME_PATH,
-                chromeFlags: CHROME_FLAGS,
-                userDataDir: profile.dir,
-                port: debugPort,
-                logLevel: 'error'
-            }
-        });
-
+        const connection = await launchRealChrome(reqId, 'BROWSER');
         browser = connection.browser;
         const page = connection.page;
         const client = await page.target().createCDPSession();
@@ -873,7 +917,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
         if (browser) {
             try { await browser.close(); } catch {}
         }
-        if (profile.cleanup) {
+        if (profile.cleanup && profile.dir) {
             cleanupDirSafe(profile.dir);
         }
     }
@@ -887,32 +931,13 @@ async function getUltimateR2Link(driveUrl, reqId) {
 
 async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
     if (!tasks.length) return [];
-    if (!CHROME_PATH) {
-        throw new Error('Google Chrome not found. Install Chrome or set CHROME_PATH.');
-    }
 
-    const profile = prepareProfileDir();
+    const profile = process.platform === 'linux' ? { dir: null, cleanup: false } : prepareProfileDir();
     let browser;
     const finalResults = [];
-    const debugPort = randInt(20000, 39000);
 
     try {
-        log(`TV-BROWSER:${reqId}`, `🚀 Launching Chrome for TV batch (${tasks.length} episodes, ${batchSize} tabs/batch)...`);
-
-        const connection = await connect({
-            headless: false,
-            turnstile: true,
-            disableXvfb: process.platform === 'linux',
-            args: CHROME_FLAGS,
-            customConfig: {
-                chromePath: CHROME_PATH,
-                chromeFlags: CHROME_FLAGS,
-                userDataDir: profile.dir,
-                port: debugPort,
-                logLevel: 'error'
-            }
-        });
-
+        const connection = await launchRealChrome(reqId, 'TV-BROWSER');
         browser = connection.browser;
 
         for (let i = 0; i < tasks.length; i += batchSize) {
@@ -985,7 +1010,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
         if (browser) {
             try { await browser.close(); } catch {}
         }
-        if (profile.cleanup) {
+        if (profile.cleanup && profile.dir) {
             cleanupDirSafe(profile.dir);
         }
     }
