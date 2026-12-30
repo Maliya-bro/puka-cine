@@ -2,42 +2,112 @@ import express from 'express';
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { connect } from 'puppeteer-real-browser';
+import { createRequire } from 'module';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const require = createRequire(import.meta.url);
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
-const log = (tag, msg) => {
-    const time = new Date().toISOString().split('T')[1].split('.')[0];
-    console.log(`[${time}] [${tag}] ${msg}`);
-};
+const DRIVE_HOST = 'drive10.csplayer2.space';
+const OLD_DRIVE_HOST = 'drive.csplayer2.space';
+
+const DECOY_IDS = new Set([
+    'wjqqnzxkhobmgaaq', 'oppprqmwzuiclrnu', 'cuxvuffrhdiksqca', 'aregbpucetxaoqhk',
+    'juqzejspunqnmsha', 'azjocibutufjjkiu', 'mhljzubcqcfhbfep', 'yvawoydvmrcdkpmr',
+    'rsafwjadkmqvdewx', 'hebsdlxfnatbrhbb', 'bjgeygxuerjfhxnv', 'vnaebvwrgbldmzww',
+    'sgjhayxnwxljnriq', 'sgaobrkuytqhlxpy', 'khcghcpgeoyvfxfy', 'euzvahcpetbshmbt',
+    'ksxyfjfqkqdlnfnq', 'xkvtxffzhqcsoafd', 'lxqtoacbmmoqyoqa', 'lmgjritjymwftqqp',
+    'lmhmrvzgrdxbzojn', 'fwyyhyybhgffvehe', 'yyizywocaiibioxp', 'qzajhedgkloczhzc',
+    'emibxjymvvxfxznc', 'yzekklntmwsgipkx', 'pfmdxfctjngzgeth', 'kwpmuycpajhohwle',
+    'vqnbljczkbfspdpi', 'tgllmkpbygdlteuj', 'nhggtxegxlkfkfrp', 'uojfxfrafhypuyvv',
+    'aiqniwhcyipxoqdo', 'brwwhmhobithqxtd', 'mklapnddcdosusmo', 'shobuujfpipylejs',
+    'eepvfytpstfyemxt', 'uzgfvphiczknmqck', 'svveorpeowmxtaig', 'racalrlegiixtfwa',
+    'yuyffogrrpwunino', 'ghrtqhyjcpmatzui', 'jugkntpnvbbsxdqi', 'ncubhlkcygnqginx',
+    'aihvbtqifkbkyiyg', 'jfsocilatucddvof', 'llucniuufgsjdqmp', 'vrkvwbxndmjluxch',
+    'yuyausdduvtbemuf', 'hdjpwteaajncopqr', 'tdtypzqathhmchks', 'etmxnfmslbirgdmh',
+    'mgeabpqrlxncoajz', 'oecbtgshugcgxweu', 'immwcpjcrvqjadvi', 'wiwgicgqzbesykdi',
+    'pullcjnjyfuadvew', 'ywbnjgjphnvnbuif', 'hvjvmjrhgnxgbnyu', 'jvnwwrvehoawurqg',
+    'emlsiejtsyjyqqde', 'eyjgkwzglcevkqsm'
+]);
+
+const CHROME_PATHS = [
+    '/usr/bin/google-chrome',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(os.homedir(), 'AppData\\Local\\Google\\Chrome\\Application\\chrome.exe')
+];
+
+const CHROME_PATH = process.env.CHROME_PATH || CHROME_PATHS.find(p => fs.existsSync(p));
+
+function detectChromeMajorVersion(exePath) {
+    if (!exePath || process.platform !== 'win32') return '131';
+    try {
+        const { execSync } = require('child_process');
+        const escaped = exePath.replace(/'/g, "''");
+        const ver = execSync(
+            `powershell -NoProfile -Command "(Get-Item '${escaped}').VersionInfo.ProductVersion"`,
+            { stdio: ['ignore', 'pipe', 'ignore'] }
+        ).toString().trim();
+        const major = ver.split('.')[0];
+        return /^\d+$/.test(major) ? major : '131';
+    } catch {
+        return '131';
+    }
+}
+
+const CHROME_MAJOR = detectChromeMajorVersion(CHROME_PATH);
+const WIN_W = randInt(1280, 1440);
+const WIN_H = randInt(768, 900);
 
 const COMMON_HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Accept-Encoding': 'gzip, deflate, br',
+    'Connection': 'keep-alive',
+    'Sec-CH-UA': `"Google Chrome";v="${CHROME_MAJOR}", "Chromium";v="${CHROME_MAJOR}", "Not=A?Brand";v="24"`,
+    'Sec-CH-UA-Mobile': '?0',
+    'Sec-CH-UA-Platform': '"Windows"',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1'
 };
 
 const CHROME_FLAGS = [
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
-    '--disable-gpu',
-    '--disable-software-rasterizer',
-    '--no-zygote',
-    '--disable-extensions',
-    '--disable-background-networking',
-    '--disable-sync',
+    '--disable-blink-features=AutomationControlled',
+    '--lang=en-US,en',
     '--mute-audio',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--window-size=1280,720'
+    `--window-size=${WIN_W},${WIN_H}`
 ];
+
+const BASE_PROFILE_DIR = path.join(os.tmpdir(), 'cs-real-profile');
+
+const log = (tag, msg) => {
+    const time = new Date().toISOString().split('T')[1].split('.')[0];
+    console.log(`[${time}] [${tag}] ${msg}`);
+};
 
 app.use(express.json());
 
-// Helper: Extract real thumbnail URL bypassing LiteSpeed base64 lazy-load
+function safeUrl(url) {
+    try {
+        const parsed = new URL(url);
+        return ['http:', 'https:'].includes(parsed.protocol);
+    } catch {
+        return false;
+    }
+}
+
 function extractRealThumbnail($el) {
     if (!$el || !$el.length) return null;
     const candidates = [
@@ -52,6 +122,39 @@ function extractRealThumbnail($el) {
         }
     }
     return null;
+}
+
+function normalizeDriveUrl(inputUrl) {
+    if (!inputUrl || typeof inputUrl !== 'string') return inputUrl;
+    try {
+        const parsed = new URL(inputUrl);
+        if (
+            parsed.hostname === OLD_DRIVE_HOST ||
+            parsed.hostname.endsWith(`.${OLD_DRIVE_HOST}`) ||
+            parsed.hostname === 'drive.csplayer2.space'
+        ) {
+            parsed.hostname = DRIVE_HOST;
+        }
+        return parsed.toString();
+    } catch {
+        return inputUrl.replace(/drive\.csplayer2\.space/gi, DRIVE_HOST);
+    }
+}
+
+function prepareProfileDir() {
+    if (process.env.KEEP_PROFILE === '1') {
+        fs.mkdirSync(BASE_PROFILE_DIR, { recursive: true });
+        return { dir: BASE_PROFILE_DIR, cleanup: false };
+    }
+    const runDir = path.join(os.tmpdir(), `cs-prof-${process.pid}-${randInt(1000, 9999)}`);
+    fs.mkdirSync(runDir, { recursive: true });
+    return { dir: runDir, cleanup: true };
+}
+
+function cleanupDirSafe(dirPath) {
+    try {
+        fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch {}
 }
 
 // =========================================================================
@@ -81,7 +184,15 @@ async function searchContent(query, reqId) {
     const searchUrl = `https://cinesubz.lk/?s=${encodeURIComponent(query)}`;
     log(`SEARCH:${reqId}`, `🔍 Fetching URL: ${searchUrl}`);
 
-    const { data } = await axios.get(searchUrl, { headers: COMMON_HEADERS });
+    const { data } = await axios.get(searchUrl, {
+        headers: {
+            ...COMMON_HEADERS,
+            'Referer': 'https://cinesubz.lk/',
+            'Sec-Fetch-Site': 'none'
+        },
+        timeout: 30000
+    });
+
     const $ = cheerio.load(data);
     const results = [];
     const seenUrls = new Set();
@@ -104,13 +215,21 @@ async function searchContent(query, reqId) {
     return results;
 }
 
-async function resolveZtLink(ztLinkUrl, reqId) {
+async function resolveZtLink(ztLinkUrl, reqId, refererUrl = 'https://cinesubz.lk/') {
+    if (!safeUrl(ztLinkUrl)) return null;
     log(`ZT-RESOLVE:${reqId}`, `⏳ Fetching ZT redirect page: ${ztLinkUrl}`);
 
     try {
-        const { data } = await axios.get(ztLinkUrl, { headers: COMMON_HEADERS, timeout: 15000 });
+        const { data } = await axios.get(ztLinkUrl, {
+            headers: {
+                ...COMMON_HEADERS,
+                'Referer': refererUrl
+            },
+            timeout: 20000,
+            maxRedirects: 10
+        });
         const $ = cheerio.load(data);
-        let rawLink = $('#link').attr('href');
+        const rawLink = $('#link').attr('href');
 
         if (!rawLink) {
             log(`ZT-RESOLVE:${reqId}`, `❌ #link element not found on page`);
@@ -118,13 +237,13 @@ async function resolveZtLink(ztLinkUrl, reqId) {
         }
 
         const urlMappings = [
-            { search: ["https://google.com/server11/1:/", "https://google.com/server12/1:/", "https://google.com/server13/1:/"], replace: "https://drive.csplayer2.space/server1/" },
-            { search: ["https://google.com/server21/1:/", "https://google.com/server22/1:/", "https://google.com/server23/1:/"], replace: "https://drive.csplayer2.space/server2/" },
-            { search: ["https://google.com/server3/1:/"], replace: "https://drive.csplayer2.space/server3/" },
-            { search: ["https://google.com/server4/1:/"], replace: "https://drive.csplayer2.space/server4/" },
-            { search: ["https://google.com/server5/1:/"], replace: "https://drive.csplayer2.space/server5/" },
-            { search: ["https://google.com/server6/"], replace: "https://drive.csplayer2.space/server6/" },
-            { search: ["https://google.com/server7/"], replace: "https://drive.csplayer2.space/server7/" }
+            { search: ['https://google.com/server11/1:/', 'https://google.com/server12/1:/', 'https://google.com/server13/1:/'], replace: `https://${DRIVE_HOST}/server1/` },
+            { search: ['https://google.com/server21/1:/', 'https://google.com/server22/1:/', 'https://google.com/server23/1:/'], replace: `https://${DRIVE_HOST}/server2/` },
+            { search: ['https://google.com/server3/1:/'], replace: `https://${DRIVE_HOST}/server3/` },
+            { search: ['https://google.com/server4/1:/'], replace: `https://${DRIVE_HOST}/server4/` },
+            { search: ['https://google.com/server5/1:/'], replace: `https://${DRIVE_HOST}/server5/` },
+            { search: ['https://google.com/server6/'], replace: `https://${DRIVE_HOST}/server6/` },
+            { search: ['https://google.com/server7/'], replace: `https://${DRIVE_HOST}/server7/` }
         ];
 
         let driveUrl = rawLink;
@@ -137,9 +256,11 @@ async function resolveZtLink(ztLinkUrl, reqId) {
             }
         }
 
-        if (driveUrl.includes('.mp4')) driveUrl = driveUrl.replace('.mp4', '?ext=mp4');
-        else if (driveUrl.includes('.mkv')) driveUrl = driveUrl.replace('.mkv', '?ext=mkv');
-        else if (driveUrl.includes('.zip')) driveUrl = driveUrl.replace('.zip', '?ext=zip');
+        driveUrl = normalizeDriveUrl(driveUrl);
+
+        if (driveUrl.includes('.mp4') && !driveUrl.includes('?ext=')) driveUrl = driveUrl.replace('.mp4', '?ext=mp4');
+        else if (driveUrl.includes('.mkv') && !driveUrl.includes('?ext=')) driveUrl = driveUrl.replace('.mkv', '?ext=mkv');
+        else if (driveUrl.includes('.zip') && !driveUrl.includes('?ext=')) driveUrl = driveUrl.replace('.zip', '?ext=zip');
 
         log(`ZT-RESOLVE:${reqId}`, `✅ Mapped Drive URL: ${driveUrl}`);
         return driveUrl;
@@ -150,23 +271,31 @@ async function resolveZtLink(ztLinkUrl, reqId) {
 }
 
 async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEpisodes = false) {
+    if (!safeUrl(targetUrl)) {
+        throw new Error('Invalid content URL.');
+    }
+
     log(`INFO:${reqId}`, `🎞️  Fetching full details: ${targetUrl}`);
 
-    const { data } = await axios.get(targetUrl, { headers: COMMON_HEADERS });
+    const { data } = await axios.get(targetUrl, {
+        headers: {
+            ...COMMON_HEADERS,
+            'Referer': 'https://cinesubz.lk/'
+        },
+        timeout: 30000
+    });
     const $ = cheerio.load(data);
 
     const schemaType = $('.content-info').attr('itemtype') || '';
     const isTvShow = targetUrl.includes('/tvshows/') || schemaType.includes('TVSeries') || $('#episodes-section').length > 0;
     const isEpisode = targetUrl.includes('/episodes/');
 
-    // 1. Title & Tagline
     const title = $('.details-title h3').first().text().trim()
         || $('meta[property="og:title"]').attr('content')?.trim()
         || 'Unknown Title';
 
     const tagline = $('.movie-tagline-box .tagline-text').first().text().trim() || null;
 
-    // 2. Main Poster / Thumbnail Image ONLY (Bypassing lazy-load base64)
     let poster = extractRealThumbnail($('.content-poster img.poster-img').first())
         || extractRealThumbnail($('.content-poster img').first())
         || extractRealThumbnail($('.poster img').first());
@@ -182,16 +311,15 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         $('script[type="application/ld+json"]').each((i, el) => {
             if (poster) return;
             try {
-                const jsonText = $(el).html();
+                const jsonText = $(el).html() || '';
                 const match = jsonText.match(/"thumbnailUrl"\s*:\s*"([^"]+)"/);
                 if (match && match[1]) {
                     poster = match[1].replace(/\\\//g, '/');
                 }
-            } catch (e) {}
+            } catch {}
         });
     }
 
-    // 3. Synopsis
     const descClone = $('.details-desc').first().clone();
     descClone.find('br').replaceWith('\n');
     const synopsis = descClone.text()
@@ -200,7 +328,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         .filter(line => line.length > 0)
         .join('\n\n') || null;
 
-    // 4. Ratings, Duration, Release Date, Quality, IMDb ID
     const imdbId = $('.imdb-data').attr('data-imdb') || null;
     const imdbText = $('.data-imdb').text().replace(/\s+/g, ' ').trim();
     const imdbMatch = imdbText.match(/IMDb:\s*([\d.]+)/i);
@@ -211,7 +338,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
     const duration = $('.details-data span[itemprop="duration"]').first().text().trim() || null;
     const releaseDate = $('meta[itemprop="dateCreated"]').attr('content')?.trim() || null;
 
-    // 5. Genres
     const genres = [];
     $('.details-genre a').each((i, el) => {
         const g = $(el).text().trim();
@@ -220,7 +346,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         }
     });
 
-    // 6. Extra Info
     let director = null;
     let year = null;
     let subtitleBy = null;
@@ -235,7 +360,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         else if (label.includes('country')) country = value || null;
     });
 
-    // 7. Cast List (Without extra cast images)
     const cast = [];
     $('.zt-cast-card').each((i, el) => {
         const name = $(el).find('.zt-cast-name').text().trim();
@@ -267,7 +391,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         cast
     };
 
-    // CASE A: TV SHOW -> Extract Seasons & Season Download Links (Only include episodes if requested internally by /download)
     if (isTvShow) {
         const seasons = [];
         $('.season-select ul.episodes-list').each((i, ulEl) => {
@@ -313,7 +436,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         };
     }
 
-    // CASE B: MOVIE OR EPISODE -> Extract & Resolve ZT Links
     const rawQualities = [];
     $('.movie-download-link-item a, .download-link-item a').each((i, el) => {
         const ztUrl = $(el).attr('href');
@@ -335,7 +457,7 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
 
     const downloads = await Promise.all(
         rawQualities.map(async (item) => {
-            const driveUrl = await resolveZtLink(item.ztUrl, reqId);
+            const driveUrl = await resolveZtLink(item.ztUrl, reqId, targetUrl);
             return {
                 label: item.label,
                 quality: item.quality,
@@ -357,263 +479,402 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
 }
 
 // =========================================================================
-// 2A. LINUX REAL BROWSER SECTION - MOVIE SINGLE TAB (BUTTON CLICK FIXED)
+// 2. REAL BROWSER HELPERS (CDP HARDENING + DECOY-FILTERED MOUSE CLICK)
+// =========================================================================
+
+async function humanMove(page, targetX, targetY) {
+    const steps = randInt(14, 28);
+    const startX = randInt(120, Math.max(200, WIN_W - 200));
+    const startY = randInt(120, Math.max(200, WIN_H - 200));
+
+    for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const jitterX = (Math.random() - 0.5) * 4;
+        const jitterY = (Math.random() - 0.5) * 4;
+        const x = startX + (targetX - startX) * ease + (i === steps ? 0 : jitterX);
+        const y = startY + (targetY - startY) * ease + (i === steps ? 0 : jitterY);
+        await page.mouse.move(x, y);
+        await delay(randInt(8, 22));
+    }
+}
+
+async function installPreloadHardening(client) {
+    await client.send('Page.enable');
+
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+            (() => {
+                try {
+                    Object.defineProperty(navigator, 'webdriver', {
+                        get: () => undefined,
+                        configurable: true
+                    });
+                } catch {}
+
+                try {
+                    Object.defineProperty(navigator, 'languages', {
+                        get: () => ['en-US', 'en'],
+                        configurable: true
+                    });
+                } catch {}
+
+                try {
+                    if (!window.chrome) window.chrome = { runtime: {} };
+                } catch {}
+
+                try {
+                    if (!window.outerWidth) {
+                        Object.defineProperty(window, 'outerWidth', {
+                            get: () => window.innerWidth || 1366,
+                            configurable: true
+                        });
+                    }
+                    if (!window.outerHeight) {
+                        Object.defineProperty(window, 'outerHeight', {
+                            get: () => window.innerHeight || 768,
+                            configurable: true
+                        });
+                    }
+                } catch {}
+
+                const scrub = (obj) => {
+                    if (!obj) return;
+                    for (const k of Object.getOwnPropertyNames(obj)) {
+                        if (/^(\\$?cdc_|\\$wdc_|__playwright|__puppeteer|__selenium|__driver|__webdriver|domAutomation)/i.test(k)) {
+                            try { delete obj[k]; } catch {}
+                        }
+                    }
+                };
+                scrub(window);
+                scrub(document);
+
+                try {
+                    Object.defineProperty(window, 'DisableDevtool', {
+                        configurable: true,
+                        get() { return () => {}; },
+                        set() {}
+                    });
+                } catch {}
+
+                const origCreate = document.createElement.bind(document);
+                document.createElement = function(tag) {
+                    const el = origCreate(tag);
+                    if (String(tag).toLowerCase() === 'meta') {
+                        const origSet = el.setAttribute.bind(el);
+                        el.setAttribute = function(name, val) {
+                            if (String(name).toLowerCase() === 'http-equiv' && String(val).toLowerCase() === 'refresh') {
+                                return;
+                            }
+                            return origSet(name, val);
+                        };
+                    }
+                    return el;
+                };
+
+                const nativeOpen = window.open;
+                window.open = function(url, target, features) {
+                    if (
+                        typeof url === 'string' &&
+                        (
+                            url.includes('cloudflarestorage') ||
+                            url.includes('X-Amz') ||
+                            url.includes('r2.dev') ||
+                            url.includes('csplayer')
+                        )
+                    ) {
+                        window.location.assign(url);
+                        return window;
+                    }
+                    return nativeOpen.call(this, url, target, features);
+                };
+            })();
+        `
+    });
+}
+
+async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BROWSER') {
+    const decoyList = Array.from(decoyIds);
+
+    for (let attempt = 1; attempt <= 8; attempt++) {
+        const scan = await page.evaluate((decoys) => {
+            const decoySet = new Set(decoys);
+            const rawNodes = Array.from(
+                document.querySelectorAll(
+                    '#dl-links a, #dl-links button, #dl-links [role="button"], a[href*="download"], button[id*="download"]'
+                )
+            );
+
+            const scored = [];
+
+            for (const el of rawNodes) {
+                const id = (el.id || '').trim();
+                if (id && decoySet.has(id)) continue;
+
+                const style = getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                const href = (el.getAttribute('href') || '').trim();
+                const cls = typeof el.className === 'string' ? el.className : '';
+
+                if (
+                    style.display === 'none' ||
+                    style.visibility === 'hidden' ||
+                    style.pointerEvents === 'none' ||
+                    Number(style.opacity || 1) < 0.25 ||
+                    el.getAttribute('aria-hidden') === 'true' ||
+                    rect.width < 45 ||
+                    rect.height < 22 ||
+                    rect.right < 0 ||
+                    rect.bottom < 0
+                ) {
+                    continue;
+                }
+
+                const blob = `${id} ${cls} ${text} ${href}`.toLowerCase();
+                if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy/.test(blob)) {
+                    continue;
+                }
+
+                let score = 0;
+                if (el.closest('#dl-links')) score += 40;
+                if (/direct-download/.test(cls)) score += 35;
+                if (/direct\s*download|download\s*now|download/i.test(text)) score += 30;
+                if (/r2|cloudflare|server|mirror|mp4|mkv|zip/i.test(blob)) score += 20;
+                if (href && !href.startsWith('#') && !href.startsWith('javascript:')) score += 15;
+                if (/fast|vip|turbo/i.test(text)) score -= 25;
+
+                scored.push({
+                    el,
+                    score,
+                    id: id || '(no-id)',
+                    text: text || '(no-text)',
+                    href
+                });
+            }
+
+            scored.sort((a, b) => b.score - a.score);
+            const best = scored[0];
+            if (!best) return { found: false };
+
+            best.el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = best.el.getBoundingClientRect();
+
+            return {
+                found: true,
+                score: best.score,
+                id: best.id,
+                text: best.text,
+                href: best.href,
+                x: r.left + r.width * (0.35 + Math.random() * 0.3),
+                y: r.top + r.height * (0.35 + Math.random() * 0.3)
+            };
+        }, decoyList);
+
+        if (scan.found) {
+            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text}`);
+            await humanMove(page, scan.x, scan.y);
+            await delay(randInt(100, 220));
+
+            await client.send('Input.dispatchMouseEvent', {
+                type: 'mouseMoved',
+                x: scan.x,
+                y: scan.y,
+                button: 'none'
+            });
+            await delay(randInt(60, 140));
+            await client.send('Input.dispatchMouseEvent', {
+                type: 'mousePressed',
+                x: scan.x,
+                y: scan.y,
+                button: 'left',
+                clickCount: 1
+            });
+            await delay(randInt(75, 165));
+            await client.send('Input.dispatchMouseEvent', {
+                type: 'mouseReleased',
+                x: scan.x,
+                y: scan.y,
+                button: 'left',
+                clickCount: 1
+            });
+
+            return scan;
+        }
+
+        log(`${tag}:${reqId}`, `⏳ Scanning DL button... attempt ${attempt}/8`);
+        await delay(randInt(1500, 2600));
+    }
+
+    return null;
+}
+
+function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, tag = 'CAPTURE') {
+    client.on('Browser.downloadWillBegin', (e) => {
+        if (e.url && e.url.startsWith('http') && !getUrl()) {
+            setUrl(e.url);
+            log(`${tag}:${reqId}`, `🎯 CDP download URL captured.`);
+        }
+    });
+
+    browser.on('targetcreated', async target => {
+        try {
+            const url = target.url();
+            if (
+                !getUrl() &&
+                url &&
+                (url.includes('X-Amz') || url.includes('cloudflarestorage') || url.includes('.r2.dev/'))
+            ) {
+                setUrl(url);
+                log(`${tag}:${reqId}`, `🎯 Popup/Tab URL captured.`);
+            }
+        } catch {}
+    });
+
+    page.on('request', request => {
+        const url = request.url();
+        if (
+            !getUrl() &&
+            (
+                url.includes('X-Amz-Credential') ||
+                url.includes('cloudflarestorage.com') ||
+                url.includes('X-Amz-Algorithm') ||
+                url.includes('.r2.dev/')
+            )
+        ) {
+            setUrl(url);
+            log(`${tag}:${reqId}`, `🎯 R2/S3 URL captured.`);
+        }
+    });
+
+    page.on('response', async response => {
+        const url = response.url();
+        const status = response.status();
+
+        if ((url.includes('csplayer') || url.includes('drive') || url.includes('api')) && status >= 400) {
+            log(`NET-ERR:${reqId}`, `${status} ${url}`);
+        }
+
+        if (getUrl()) return;
+
+        const headers = response.headers();
+        const location = headers.location || '';
+        const contentDisposition = headers['content-disposition'] || '';
+        const contentType = headers['content-type'] || '';
+
+        if (
+            status >= 300 &&
+            status < 400 &&
+            (
+                location.includes('X-Amz') ||
+                location.includes('cloudflarestorage') ||
+                location.includes('r2.dev')
+            )
+        ) {
+            setUrl(location);
+            log(`${tag}:${reqId}`, `🎯 Redirect URL captured.`);
+        } else if (contentDisposition.includes('attachment') && url.startsWith('http')) {
+            setUrl(url);
+            log(`${tag}:${reqId}`, `🎯 Attachment URL captured.`);
+        } else if (contentType.includes('application/json') && status === 200) {
+            try {
+                const txt = await response.text();
+                const match = txt.match(/https?:\/\/[^"'\s\\]+(?:cloudflarestorage|r2\.dev|X-Amz)[^"'\s\\]*/i);
+                if (match?.[0]) {
+                    setUrl(match[0].replace(/\\u0026/g, '&'));
+                    log(`${tag}:${reqId}`, `🎯 JSON API URL captured.`);
+                }
+            } catch {}
+        }
+    });
+}
+
+// =========================================================================
+// 2A. MOVIE SINGLE EXTRACTOR
 // =========================================================================
 
 async function getUltimateR2Link(driveUrl, reqId) {
+    if (!CHROME_PATH) {
+        throw new Error('Google Chrome not found. Install Chrome or set CHROME_PATH.');
+    }
+
+    driveUrl = normalizeDriveUrl(driveUrl);
+    const profile = prepareProfileDir();
     let browser;
     let ultimateMediaUrl = null;
+    const debugPort = randInt(20000, 39000);
 
     try {
-        log(`BROWSER:${reqId}`, `🤖 Launching Chrome via puppeteer-real-browser (DISPLAY=${process.env.DISPLAY || 'none'})...`);
+        log(`BROWSER:${reqId}`, `🤖 Launching Chrome: ${CHROME_PATH}`);
 
         const connection = await connect({
             headless: false,
             turnstile: true,
-            disableXvfb: true,
+            disableXvfb: process.platform === 'linux',
             args: CHROME_FLAGS,
             customConfig: {
-                chromePath: '/usr/bin/google-chrome',
+                chromePath: CHROME_PATH,
                 chromeFlags: CHROME_FLAGS,
-                port: 9222,
-                logLevel: 'info'
+                userDataDir: profile.dir,
+                port: debugPort,
+                logLevel: 'error'
             }
         });
 
         browser = connection.browser;
         const page = connection.page;
-        log(`BROWSER:${reqId}`, `✅ Chrome launched & connected successfully`);
-
-        page.on('console', msg => {
-            if (msg.type() === 'error' && !msg.text().includes('ERR_FAILED')) {
-                log(`PAGE-ERR:${reqId}`, `⚠️  Browser Console Error: ${msg.text()}`);
-            }
-        });
-
-        // CDP Download Interceptor
         const client = await page.target().createCDPSession();
-        await client.send('Page.setDownloadBehavior', { behavior: 'deny' });
 
-        client.on('Browser.downloadWillBegin', (e) => {
-            log(`CDP:${reqId}`, `📥 Browser download event triggered: ${e.url.substring(0, 100)}...`);
-            if (e.url && e.url.startsWith('http')) {
-                ultimateMediaUrl = e.url;
-                log(`CDP:${reqId}`, `🎯 Final Download URL captured via CDP!`);
-            }
-        });
+        await installPreloadHardening(client);
+        attachCaptureListeners(
+            browser,
+            page,
+            client,
+            reqId,
+            () => ultimateMediaUrl,
+            (u) => { ultimateMediaUrl = u; },
+            'CAPTURE'
+        );
 
-        // Anti-DevTool & Popup Ad Blocker
-        await page.evaluateOnNewDocument(() => {
-            window.DisableDevtool = function() { };
-            window.open = function(url) {
-                if (url && (url.includes('cloudflarestorage') || url.includes('X-Amz') || url.includes('r2.dev') || url.includes('drive.csplayer'))) {
-                    window.location.href = url;
-                }
-                return window;
-            };
-            const originalAssign = window.location.assign;
-            window.location.assign = function(url) {
-                if (url && (url.includes('error') || url.includes('blocked'))) return;
-                return originalAssign.apply(this, arguments);
-            };
-        });
-
-        // Network Request & Redirect Response Interceptor
-        await page.setRequestInterception(true);
-        page.on('request', (req) => {
-            const url = req.url();
-            if (url.includes('disable-devtool')) {
-                req.abort();
-            } else if (
-                url.includes('X-Amz-Credential') ||
-                url.includes('cloudflarestorage.com') ||
-                url.includes('?X-Amz-Algorithm') ||
-                url.includes('.r2.dev/')
-            ) {
-                log(`NET:${reqId}`, `🎯 Intercepted R2/S3 request: ${url.substring(0, 100)}...`);
-                if (!ultimateMediaUrl) ultimateMediaUrl = url;
-                req.abort();
-            } else {
-                req.continue();
-            }
-        });
-
-        // Capture 302 Redirects or Attachment Downloads
-        page.on('response', (res) => {
-            const status = res.status();
-            const headers = res.headers();
-            const location = headers['location'] || '';
-            const contentDisp = headers['content-disposition'] || '';
-
-            if ((status >= 300 && status < 400) && (location.includes('X-Amz') || location.includes('cloudflarestorage') || location.includes('r2.dev'))) {
-                log(`NET-REDIR:${reqId}`, `🎯 Captured 302 Redirect to R2: ${location.substring(0, 100)}...`);
-                if (!ultimateMediaUrl) ultimateMediaUrl = location;
-            } else if (contentDisp.includes('attachment') && res.url().startsWith('http')) {
-                log(`NET-FILE:${reqId}`, `🎯 Captured Attachment Response: ${res.url().substring(0, 100)}...`);
-                if (!ultimateMediaUrl) ultimateMediaUrl = res.url();
-            }
-        });
-
-        log(`BROWSER:${reqId}`, `🌐 Navigating to: ${driveUrl}`);
+        log(`BROWSER:${reqId}`, `🌐 Opening: ${driveUrl}`);
         await page.goto(driveUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-        log(`BROWSER:${reqId}`, `📄 Page DOM loaded. Current Title: "${await page.title()}"`);
 
-        log(`BROWSER:${reqId}`, `⏳ Waiting for loading screen / Turnstile to finish...`);
-        for (let w = 0; w < 15; w++) {
-            await delay(1000);
-            try {
-                const titleNow = await page.title();
-                if (titleNow && !titleNow.toLowerCase().includes('loading')) {
-                    log(`BROWSER:${reqId}`, `✅ Page ready at ${w + 1}s. Title: "${titleNow}"`);
-                    break;
-                }
-            } catch (e) {
-                log(`BROWSER:${reqId}`, `🔄 Page navigating/redirecting at ${w + 1}s, waiting...`);
-            }
-        }
-        await delay(2000);
-
-        // FIXED BUTTON SCAN & CLICK
-        for (let attempt = 1; attempt <= 4; attempt++) {
+        for (let i = 0; i < 20; i++) {
             if (ultimateMediaUrl) break;
-
-            const scanResult = await page.evaluate(() => {
-                const isVisibleEl = (btn) => {
-                    const style = window.getComputedStyle(btn);
-                    const rect = btn.getBoundingClientRect();
-                    const isFake =
-                        style.position === 'absolute' ||
-                        (style.clipPath && style.clipPath.includes('inset')) ||
-                        parseInt(style.zIndex || '0') < 0 ||
-                        (style.transform && (style.transform.includes('scale(0)') || style.transform.includes('translate(-100vw'))) ||
-                        parseFloat(style.fontSize) === 0;
-
-                    return (
-                        !isFake &&
-                        style.display !== 'none' &&
-                        style.visibility !== 'hidden' &&
-                        parseFloat(style.opacity || '1') > 0.1 &&
-                        style.pointerEvents !== 'none' &&
-                        rect.width > 20 &&
-                        rect.height > 10
-                    );
-                };
-
-                let buttons = Array.from(document.querySelectorAll('.button.direct-download, a.direct-download, button.direct-download'));
-                if (buttons.length === 0) {
-                    buttons = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, a[href*="download"], button[id*="download"]'));
-                }
-
-                const details = buttons.map((btn, idx) => {
-                    const rect = btn.getBoundingClientRect();
-                    return {
-                        idx,
-                        text: (btn.innerText || btn.textContent || '').trim().replace(/\s+/g, ' '),
-                        href: btn.getAttribute('href') || '',
-                        id: btn.id || '',
-                        isVisible: isVisibleEl(btn),
-                        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-                    };
-                });
-
-                const visibleBtns = details.filter(d => d.isVisible);
-                const preferred =
-                    visibleBtns.find(d => /direct|download/i.test(d.text) && !/telegram|ads|fast/i.test(d.text)) ||
-                    visibleBtns[0] ||
-                    null;
-
-                if (preferred) {
-                    const targetEl = buttons[preferred.idx];
-                    targetEl.scrollIntoView({ behavior: 'instant', block: 'center' });
-                    const newRect = targetEl.getBoundingClientRect();
-                    preferred.rect = { x: newRect.x, y: newRect.y, width: newRect.width, height: newRect.height };
-
-                    const centerX = newRect.x + newRect.width / 2;
-                    const centerY = newRect.y + newRect.height / 2;
-                    let topEl = document.elementFromPoint(centerX, centerY);
-                    let guard = 0;
-                    while (topEl && topEl !== targetEl && !targetEl.contains(topEl) && guard < 5) {
-                        topEl.style.pointerEvents = 'none';
-                        topEl.style.display = 'none';
-                        topEl = document.elementFromPoint(centerX, centerY);
-                        guard++;
-                    }
-
-                    try { targetEl.click(); } catch (e) {}
-                }
-
-                return {
-                    total: buttons.length,
-                    visibleCount: visibleBtns.length,
-                    visibleSummary: visibleBtns.map(v => `[${v.idx}] "${v.text}" (href=${v.href})`),
-                    chosen: preferred
-                };
-            });
-
-            log(`BROWSER:${reqId}`, `📊 Attempt ${attempt} Buttons: Total=${scanResult.total}, Visible=${scanResult.visibleCount} -> ${JSON.stringify(scanResult.visibleSummary)}`);
-
-            if (scanResult.chosen) {
-                await delay(600);
-                const box = scanResult.chosen.rect;
-                const clickX = Math.round(box.x + (box.width / 2));
-                const clickY = Math.round(box.y + (box.height / 2));
-
-                log(`BROWSER:${reqId}`, `🖱️  Clicking chosen button [${scanResult.chosen.idx}] "${scanResult.chosen.text}" at X:${clickX}, Y:${clickY}...`);
-                await page.mouse.move(clickX, clickY, { steps: 10 });
-                await delay(200);
-                await page.mouse.down();
-                await delay(100);
-                await page.mouse.up();
-                log(`BROWSER:${reqId}`, `✅ Mouse click dispatched`);
+            const title = await page.title().catch(() => '');
+            if (title && !title.toLowerCase().includes('loading')) {
+                log(`BROWSER:${reqId}`, `✅ Page ready: ${title}`);
                 break;
-            } else {
-                const bodySnippet = await page.evaluate(() => document.body.innerText.substring(0, 250).replace(/\n/g, ' '));
-                log(`BROWSER:${reqId}`, `❌ Attempt ${attempt}: No valid visible download button found! Page text: "${bodySnippet}"`);
-                await delay(2000);
             }
+            await delay(randInt(800, 1400));
         }
 
-        log(`BROWSER:${reqId}`, `⏳ Polling for R2 link (max 30s)...`);
-        for (let i = 1; i <= 30; i++) {
+        await page.mouse.wheel({ deltaY: randInt(90, 220) }).catch(() => {});
+        await delay(randInt(1600, 3100));
+
+        const clicked = await clickRealDownloadButton(page, client, DECOY_IDS, reqId, 'BROWSER');
+        if (!clicked) {
+            log(`BROWSER:${reqId}`, `⚠️ No real DL button candidate matched.`);
+        }
+
+        for (let second = 1; second <= 35; second++) {
             if (ultimateMediaUrl) {
-                log(`BROWSER:${reqId}`, `🎉 R2 link captured at second ${i}!`);
+                log(`BROWSER:${reqId}`, `🎉 R2 link captured after ${second}s.`);
                 break;
             }
-            if (i % 5 === 0) {
-                log(`BROWSER:${reqId}`, `⏱️  Still waiting... (${i}s / 30s)`);
+            if (second % 5 === 0) {
+                log(`BROWSER:${reqId}`, `⏱️ Waiting... ${second}/35s`);
             }
             await delay(1000);
         }
-
-        if (!ultimateMediaUrl) {
-            log(`BROWSER:${reqId}`, `⚠️  Timed out after 30s without capturing R2 link. Current URL: ${page.url()}`);
-        }
-
     } catch (error) {
         log(`BROWSER-ERR:${reqId}`, `💥 Exception: ${error.stack || error.message}`);
-
-        try {
-            const tmpDir = os.tmpdir();
-            const files = fs.readdirSync(tmpDir).filter(f => f.startsWith('lighthouse'));
-            for (const folder of files) {
-                const errLogPath = path.join(tmpDir, folder, 'chrome-err.log');
-                if (fs.existsSync(errLogPath)) {
-                    const logContent = fs.readFileSync(errLogPath, 'utf8');
-                    if (logContent.trim()) {
-                        log(`CHROME-LOG:${reqId}`, `📄 ${folder}/chrome-err.log:\n${logContent}`);
-                    }
-                }
-            }
-        } catch (logErr) {}
     } finally {
         if (browser) {
-            log(`BROWSER:${reqId}`, `🧹 Closing Chrome instance...`);
-            try {
-                await browser.close();
-                log(`BROWSER:${reqId}`, `✅ Chrome closed cleanly`);
-            } catch (e) {
-                log(`BROWSER-ERR:${reqId}`, `⚠️  Error closing browser: ${e.message}`);
-            }
+            try { await browser.close(); } catch {}
+        }
+        if (profile.cleanup) {
+            cleanupDirSafe(profile.dir);
         }
     }
 
@@ -621,219 +882,34 @@ async function getUltimateR2Link(driveUrl, reqId) {
 }
 
 // =========================================================================
-// 2B. LINUX REAL BROWSER SECTION - TV SHOW BATCH 4-TAB POOL (BUTTON CLICK FIXED)
+// 2B. TV SHOW BATCH EXTRACTOR
 // =========================================================================
 
-async function setupAndNavigateTab(browser, task, reqId) {
-    const state = {
-        task,
-        page: null,
-        ultimateMediaUrl: null
-    };
-
-    try {
-        const page = await browser.newPage();
-        state.page = page;
-
-        // CDP Download Interceptor
-        const client = await page.target().createCDPSession();
-        await client.send('Page.setDownloadBehavior', { behavior: 'deny' });
-
-        client.on('Browser.downloadWillBegin', (e) => {
-            if (e.url && e.url.startsWith('http') && !state.ultimateMediaUrl) {
-                state.ultimateMediaUrl = e.url;
-                log(`TV-CDP:${reqId}`, `🎯 [CDP Captured] ${task.name}`);
-            }
-        });
-
-        // Anti-DevTool & Popup Ad Blocker
-        await page.evaluateOnNewDocument(() => {
-            window.DisableDevtool = function() {};
-            window.open = function(url) {
-                if (url && (url.includes('cloudflarestorage') || url.includes('X-Amz') || url.includes('r2.dev') || url.includes('drive.csplayer'))) {
-                    window.location.href = url;
-                }
-                return window;
-            };
-            const originalAssign = window.location.assign;
-            window.location.assign = function(url) {
-                if (url && (url.includes('error') || url.includes('blocked'))) return;
-                return originalAssign.apply(this, arguments);
-            };
-        });
-
-        // Network Request Interceptor
-        await page.setRequestInterception(true);
-        page.on('request', (req) => {
-            const url = req.url();
-            if (url.includes('disable-devtool')) {
-                req.abort();
-            } else if (
-                url.includes('X-Amz-Credential') ||
-                url.includes('cloudflarestorage.com') ||
-                url.includes('?X-Amz-Algorithm') ||
-                url.includes('.r2.dev/')
-            ) {
-                if (!state.ultimateMediaUrl) {
-                    state.ultimateMediaUrl = url;
-                    log(`TV-NET:${reqId}`, `🎯 [NET Captured] ${task.name}`);
-                }
-                req.abort();
-            } else {
-                req.continue();
-            }
-        });
-
-        // 302 Redirect & Attachment Interceptor
-        page.on('response', (res) => {
-            const status = res.status();
-            const headers = res.headers();
-            const location = headers['location'] || '';
-            const contentDisp = headers['content-disposition'] || '';
-
-            if ((status >= 300 && status < 400) && (location.includes('X-Amz') || location.includes('cloudflarestorage') || location.includes('r2.dev'))) {
-                if (!state.ultimateMediaUrl) {
-                    state.ultimateMediaUrl = location;
-                    log(`TV-REDIR:${reqId}`, `🎯 [302 Captured] ${task.name}`);
-                }
-            } else if (contentDisp.includes('attachment') && res.url().startsWith('http')) {
-                if (!state.ultimateMediaUrl) {
-                    state.ultimateMediaUrl = res.url();
-                    log(`TV-FILE:${reqId}`, `🎯 [File Captured] ${task.name}`);
-                }
-            }
-        });
-
-        log(`TV-TAB:${reqId}`, `🌐 [Tab Open] ${task.name}`);
-        await page.goto(task.driveUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    } catch (err) {
-        log(`TV-ERR:${reqId}`, `⚠️ [Load Error] ${task.name}: ${err.message}`);
-    }
-
-    return state;
-}
-
-async function findAndRealClickTvButton(state, reqId) {
-    const { page, task } = state;
-    if (!page || state.ultimateMediaUrl) return;
-
-    try {
-        await page.bringToFront();
-
-        for (let w = 0; w < 8; w++) {
-            const titleNow = await page.title().catch(() => '');
-            if (titleNow && !titleNow.toLowerCase().includes('loading')) {
-                break;
-            }
-            await delay(1000);
-        }
-        await delay(1200);
-
-        const scanResult = await page.evaluate(() => {
-            let buttons = Array.from(document.querySelectorAll('#dl-links .button.direct-download, .button.direct-download, a.direct-download, button.direct-download'));
-            if (buttons.length === 0) {
-                buttons = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, a[href*="download"], button[id*="download"]'));
-            }
-
-            const details = buttons.map((btn, idx) => {
-                const style = window.getComputedStyle(btn);
-                const rect = btn.getBoundingClientRect();
-
-                const isFake =
-                    style.position === 'absolute' ||
-                    (style.clipPath && style.clipPath.includes('inset')) ||
-                    parseInt(style.zIndex || '0') < 0 ||
-                    (style.transform && (style.transform.includes('scale(0)') || style.transform.includes('translate(-100vw'))) ||
-                    parseFloat(style.fontSize) === 0;
-
-                const isVisible =
-                    !isFake &&
-                    style.display !== 'none' &&
-                    style.visibility !== 'hidden' &&
-                    parseFloat(style.opacity || '1') > 0.1 &&
-                    style.pointerEvents !== 'none' &&
-                    rect.width > 20 &&
-                    rect.height > 10;
-
-                return {
-                    idx,
-                    text: (btn.innerText || btn.textContent || '').trim().replace(/\s+/g, ' '),
-                    isVisible,
-                    rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-                };
-            });
-
-            const visibleBtns = details.filter(d => d.isVisible);
-
-            const preferred =
-                visibleBtns.find(d => /direct|download/i.test(d.text) && !/telegram|ads|fast/i.test(d.text)) ||
-                visibleBtns[0] ||
-                null;
-
-            if (preferred) {
-                const targetEl = buttons[preferred.idx];
-                targetEl.scrollIntoView({ behavior: 'instant', block: 'center' });
-
-                const newRect = targetEl.getBoundingClientRect();
-                preferred.rect = { x: newRect.x, y: newRect.y, width: newRect.width, height: newRect.height };
-
-                const centerX = newRect.x + newRect.width / 2;
-                const centerY = newRect.y + newRect.height / 2;
-                let topEl = document.elementFromPoint(centerX, centerY);
-                let attempts = 0;
-
-                while (topEl && topEl !== targetEl && !targetEl.contains(topEl) && attempts < 5) {
-                    topEl.style.pointerEvents = 'none';
-                    topEl.style.display = 'none';
-                    topEl = document.elementFromPoint(centerX, centerY);
-                    attempts++;
-                }
-
-                try { targetEl.click(); } catch (e) {}
-            }
-
-            return { chosen: preferred };
-        });
-
-        if (scanResult.chosen) {
-            await delay(400);
-            const box = scanResult.chosen.rect;
-            const clickX = Math.round(box.x + (box.width / 2));
-            const clickY = Math.round(box.y + (box.height / 2));
-
-            log(`TV-CLICK:${reqId}`, `🖱️  [Click] ${task.name} -> "${scanResult.chosen.text}" (X:${clickX}, Y:${clickY})`);
-            await page.mouse.move(clickX, clickY, { steps: 10 });
-            await delay(150);
-            await page.mouse.down();
-            await delay(100);
-            await page.mouse.up();
-        } else {
-            log(`TV-WARN:${reqId}`, `❌ [No Button] ${task.name} -> Download button not found.`);
-        }
-    } catch (err) {
-        log(`TV-ERR:${reqId}`, `⚠️ [Click Error] ${task.name}: ${err.message}`);
-    }
-}
-
 async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
-    if (tasks.length === 0) return [];
+    if (!tasks.length) return [];
+    if (!CHROME_PATH) {
+        throw new Error('Google Chrome not found. Install Chrome or set CHROME_PATH.');
+    }
 
+    const profile = prepareProfileDir();
     let browser;
     const finalResults = [];
+    const debugPort = randInt(20000, 39000);
 
     try {
-        log(`TV-BROWSER:${reqId}`, `🚀 Launching Linux Chrome for TV Show batch extraction (${tasks.length} episodes, ${batchSize} tabs/batch)...`);
+        log(`TV-BROWSER:${reqId}`, `🚀 Launching Chrome for TV batch (${tasks.length} episodes, ${batchSize} tabs/batch)...`);
 
         const connection = await connect({
             headless: false,
             turnstile: true,
-            disableXvfb: true,
+            disableXvfb: process.platform === 'linux',
             args: CHROME_FLAGS,
             customConfig: {
-                chromePath: '/usr/bin/google-chrome',
+                chromePath: CHROME_PATH,
                 chromeFlags: CHROME_FLAGS,
-                port: 9222,
-                logLevel: 'info'
+                userDataDir: profile.dir,
+                port: debugPort,
+                logLevel: 'error'
             }
         });
 
@@ -844,22 +920,44 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
             const batchNum = Math.floor(i / batchSize) + 1;
             log(`TV-BATCH:${reqId}`, `📦 Batch ${batchNum}: Opening ${batch.length} tabs...`);
 
-            const tabStates = await Promise.all(
-                batch.map(task => setupAndNavigateTab(browser, task, reqId))
-            );
+            const tabStates = await Promise.all(batch.map(async (task) => {
+                const state = { task, page: null, client: null, ultimateMediaUrl: null };
+                try {
+                    const page = await browser.newPage();
+                    const client = await page.target().createCDPSession();
+                    state.page = page;
+                    state.client = client;
 
-            log(`TV-BATCH:${reqId}`, `⏳ Waiting 6s for Turnstile & buttons to load...`);
-            await delay(6000);
+                    await installPreloadHardening(client);
+                    attachCaptureListeners(
+                        browser,
+                        page,
+                        client,
+                        reqId,
+                        () => state.ultimateMediaUrl,
+                        (u) => { state.ultimateMediaUrl = u; },
+                        'TV-CAPTURE'
+                    );
+
+                    const normalized = normalizeDriveUrl(task.driveUrl);
+                    await page.goto(normalized, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                } catch (err) {
+                    log(`TV-ERR:${reqId}`, `⚠️ [Load Error] ${task.name}: ${err.message}`);
+                }
+                return state;
+            }));
+
+            await delay(randInt(3000, 5000));
 
             for (const state of tabStates) {
-                await findAndRealClickTvButton(state, reqId);
+                if (!state.page || !state.client || state.ultimateMediaUrl) continue;
+                await state.page.bringToFront().catch(() => {});
+                await clickRealDownloadButton(state.page, state.client, DECOY_IDS, reqId, 'TV-CLICK');
             }
 
-            log(`TV-BATCH:${reqId}`, `⏳ Polling for R2 links across batch ${batchNum} (max 25s)...`);
-            for (let sec = 1; sec <= 25; sec++) {
-                const allDone = tabStates.every(s => s.ultimateMediaUrl !== null);
-                if (allDone) {
-                    log(`TV-BATCH:${reqId}`, `🎉 Batch ${batchNum} completed all ${batch.length} links in ${sec}s!`);
+            for (let sec = 1; sec <= 30; sec++) {
+                if (tabStates.every(s => s.ultimateMediaUrl !== null)) {
+                    log(`TV-BATCH:${reqId}`, `🎉 Batch ${batchNum} completed in ${sec}s.`);
                     break;
                 }
                 await delay(1000);
@@ -867,7 +965,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
 
             for (const state of tabStates) {
                 if (state.page) {
-                    try { await state.page.close(); } catch (e) {}
+                    try { await state.page.close(); } catch {}
                 }
                 finalResults.push({
                     season: state.task.season,
@@ -875,22 +973,20 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
                     title: state.task.title,
                     label: state.task.label,
                     size: state.task.size,
-                    driveUrl: state.task.driveUrl,
+                    driveUrl: normalizeDriveUrl(state.task.driveUrl),
                     downloadUrl: state.ultimateMediaUrl || null,
                     success: Boolean(state.ultimateMediaUrl)
                 });
             }
-
-            log(`TV-BATCH:${reqId}`, `🧹 Closed ${batch.length} tabs for Batch ${batchNum}`);
         }
     } catch (error) {
         log(`TV-BROWSER-ERR:${reqId}`, `💥 Batch Browser Exception: ${error.stack || error.message}`);
     } finally {
         if (browser) {
-            log(`TV-BROWSER:${reqId}`, `🛑 Closing Chrome instance...`);
-            try {
-                await browser.close();
-            } catch (e) {}
+            try { await browser.close(); } catch {}
+        }
+        if (profile.cleanup) {
+            cleanupDirSafe(profile.dir);
         }
     }
 
@@ -1008,7 +1104,6 @@ app.get('/', (req, res) => {
 </html>`);
 });
 
-// 1. Search Endpoint
 app.get('/search', async (req, res) => {
     const query = req.query.q;
     if (!query) {
@@ -1024,7 +1119,6 @@ app.get('/search', async (req, res) => {
     }
 });
 
-// 2. Movie & TV Show Info + Qualities/Seasons Endpoint
 app.get(['/qualities', '/info'], async (req, res) => {
     const targetUrl = req.query.url;
     if (!targetUrl) {
@@ -1041,7 +1135,6 @@ app.get(['/qualities', '/info'], async (req, res) => {
     }
 });
 
-// 3. Smart Download Endpoint (Movies + TV Show Seasons + Episodes)
 app.get('/download', async (req, res) => {
     const inputUrl = req.query.url || req.query.driveUrl || req.query.ztUrl;
     if (!inputUrl) {
@@ -1053,35 +1146,22 @@ app.get('/download', async (req, res) => {
     }
 
     try {
-        // =================================================================
-        // BRANCH 1: TV SHOW SEASON BATCH DOWNLOAD (/tvshows/...)
-        // =================================================================
         if (inputUrl.includes('/tvshows/')) {
             const requestedSeason = parseInt(req.query.season, 10) || 1;
-
-            log(`TV-DL:${req.reqId}`, `📺 TV Show detected! Fetching Season ${requestedSeason} episodes...`);
-
             const showData = await getPageInfoAndQualities(inputUrl, req.reqId, '', true);
             if (!showData.seasons || showData.seasons.length === 0) {
                 return res.status(404).json({ success: false, error: 'No seasons or episodes found for this TV show' });
             }
 
             const selectedSeason = showData.seasons.find(s => s.season === requestedSeason) || showData.seasons[0];
-            log(`TV-DL:${req.reqId}`, `⚡ Resolving ZT links for all ${selectedSeason.episodes.length} episodes in Season ${selectedSeason.season}...`);
 
-            // සියලුම episodes වල ZT links මුලින්ම resolve කර Drive links ලබාගැනීම
             const resolvedEpisodes = await Promise.all(
                 selectedSeason.episodes.map(async (ep) => {
                     const epInfo = await getPageInfoAndQualities(ep.url, req.reqId);
                     const validDownloads = (epInfo.downloads || []).filter(d => d.driveUrl);
-
-                    if (validDownloads.length === 0) {
-                        log(`TV-DL:${req.reqId}`, `⚠️ No valid Drive links for S${ep.season}E${ep.episode}`);
-                        return null;
-                    }
+                    if (!validDownloads.length) return null;
 
                     const chosenDl = validDownloads[0];
-
                     return {
                         season: ep.season,
                         episode: ep.episode,
@@ -1095,16 +1175,12 @@ app.get('/download', async (req, res) => {
             );
 
             const tasksToProcess = resolvedEpisodes.filter(Boolean);
-
-            if (tasksToProcess.length === 0) {
+            if (!tasksToProcess.length) {
                 return res.status(404).json({ success: false, error: 'Could not resolve any Drive links for this season' });
             }
 
-            log(`TV-DL:${req.reqId}`, `✅ Resolved ${tasksToProcess.length}/${selectedSeason.episodes.length} episode Drive links. Starting 4-tab Chrome extraction...`);
-
             const episodeResults = await extractTvBatchR2Links(tasksToProcess, req.reqId, 4);
 
-            log(`SUCCESS:${req.reqId}`, `🚀 Sending ${episodeResults.length} TV Show episode R2 links to client`);
             return res.json({
                 success: true,
                 type: 'tvshow',
@@ -1115,21 +1191,14 @@ app.get('/download', async (req, res) => {
             });
         }
 
-        // =================================================================
-        // BRANCH 2: SINGLE EPISODE PAGE URL (/episodes/...)
-        // =================================================================
         if (inputUrl.includes('/episodes/')) {
-            log(`EP-DL:${req.reqId}`, `🎞️ Single Episode page detected! Resolving ZT link...`);
-
             const epInfo = await getPageInfoAndQualities(inputUrl, req.reqId);
             const validDownloads = (epInfo.downloads || []).filter(d => d.driveUrl);
-
-            if (validDownloads.length === 0) {
+            if (!validDownloads.length) {
                 return res.status(404).json({ success: false, error: 'No valid Drive links found for this episode' });
             }
 
             const chosenDl = validDownloads[0];
-
             const [epResult] = await extractTvBatchR2Links([{
                 season: null,
                 episode: 1,
@@ -1149,28 +1218,24 @@ app.get('/download', async (req, res) => {
                 type: 'episode',
                 title: epInfo.movie.title,
                 label: chosenDl.label,
-                driveUrl: chosenDl.driveUrl,
+                driveUrl: epResult.driveUrl,
                 downloadUrl: epResult.downloadUrl
             });
         }
 
-        // =================================================================
-        // BRANCH 3: MOVIE DIRECT DOWNLOAD (ORIGINAL LOGIC UNTOUCHED)
-        // =================================================================
         let driveUrl = inputUrl;
         let inputType = 'driveUrl';
 
-        const isAlreadyResolved = inputUrl.includes('drive.csplayer') || inputUrl.includes('?ext=');
+        const isAlreadyResolved = inputUrl.includes('csplayer') || inputUrl.includes('?ext=');
 
         if (!isAlreadyResolved) {
             inputType = 'ztUrl';
-            log(`DOWNLOAD:${req.reqId}`, `🔄 Input detected as ZT Link. Resolving first...`);
             driveUrl = await resolveZtLink(inputUrl, req.reqId);
             if (!driveUrl) {
                 return res.status(404).json({ success: false, error: 'Failed to resolve ZT link' });
             }
         } else {
-            log(`DOWNLOAD:${req.reqId}`, `⚡ Input detected as pre-resolved Drive URL. Skipping ZT step!`);
+            driveUrl = normalizeDriveUrl(driveUrl);
         }
 
         const finalLink = await getUltimateR2Link(driveUrl, req.reqId);
@@ -1178,7 +1243,6 @@ app.get('/download', async (req, res) => {
             return res.status(500).json({ success: false, error: 'Failed to extract R2 link' });
         }
 
-        log(`SUCCESS:${req.reqId}`, `🚀 Sending final R2 URL to client`);
         res.json({
             success: true,
             type: 'movie',
@@ -1193,5 +1257,5 @@ app.get('/download', async (req, res) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-    log('SYSTEM', `🚀 Server running on port ${PORT}`);
+    log('SYSTEM', `🚀 Server running on port ${PORT} (Drive: ${DRIVE_HOST})`);
 });
