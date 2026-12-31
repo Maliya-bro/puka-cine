@@ -61,8 +61,8 @@ function detectChromeMajorVersion(exePath) {
 }
 
 const CHROME_MAJOR = detectChromeMajorVersion(CHROME_PATH);
-const WIN_W = randInt(1280, 1440);
-const WIN_H = randInt(768, 900);
+const WIN_W = 1280;
+const WIN_H = 720;
 
 const COMMON_HEADERS = {
     'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`,
@@ -92,10 +92,44 @@ const CHROME_FLAGS = [
 
 const BASE_PROFILE_DIR = path.join(os.tmpdir(), 'cs-real-profile');
 
+// =========================================================================
+// LIVE PREVIEW STATE
+// =========================================================================
+const liveState = {
+    active: false,
+    reqId: null,
+    currentUrl: '',
+    status: 'Idle',
+    lastClick: null,
+    capturedUrl: null,
+    frame: null,
+    frameUpdatedAt: 0,
+    logs: []
+};
+
+function pushLiveLog(tag, msg) {
+    const time = new Date().toISOString().split('T')[1].split('.')[0];
+    const line = `[${time}] [${tag}] ${msg}`;
+    liveState.logs.push(line);
+    if (liveState.logs.length > 80) liveState.logs.shift();
+}
+
 const log = (tag, msg) => {
     const time = new Date().toISOString().split('T')[1].split('.')[0];
     console.log(`[${time}] [${tag}] ${msg}`);
+    pushLiveLog(tag, msg);
 };
+
+async function captureLiveFrame(page, reqId, label = '') {
+    if (!page) return;
+    try {
+        const buf = await page.screenshot({ type: 'jpeg', quality: 65 });
+        liveState.frame = buf;
+        liveState.frameUpdatedAt = Date.now();
+        liveState.currentUrl = page.url();
+        if (label) liveState.status = label;
+    } catch {}
+}
 
 app.use(express.json());
 
@@ -226,14 +260,146 @@ app.use((req, res, next) => {
     const startTime = Date.now();
     const reqId = Math.random().toString(36).substring(2, 7).toUpperCase();
     req.reqId = reqId;
-    log(`REQ:${reqId}`, `➡️  Incoming ${req.method} ${req.originalUrl} | IP: ${req.ip}`);
+    if (!req.originalUrl.startsWith('/live')) {
+        log(`REQ:${reqId}`, `➡️  Incoming ${req.method} ${req.originalUrl} | IP: ${req.ip}`);
+    }
     res.on('finish', () => {
-        const duration = Date.now() - startTime;
-        log(`RES:${reqId}`, `⬅️  Completed ${res.statusCode} in ${duration}ms`);
-        console.log('-------------------------------------------------------------------------');
+        if (!req.originalUrl.startsWith('/live')) {
+            const duration = Date.now() - startTime;
+            log(`RES:${reqId}`, `⬅️  Completed ${res.statusCode} in ${duration}ms`);
+            console.log('-------------------------------------------------------------------------');
+        }
     });
     next();
 });
+
+// =========================================================================
+// LIVE PREVIEW ENDPOINTS
+// =========================================================================
+
+app.get('/live', (req, res) => {
+    res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Browser Preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #090d16; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; padding: 16px; }
+  .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; background: #111827; border: 1px solid #1f2937; padding: 12px 16px; border-radius: 10px; margin-bottom: 14px; }
+  .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .on { background: rgba(34,197,94,.18); color: #4ade80; border: 1px solid rgba(34,197,94,.4); }
+  .off { background: rgba(148,163,184,.18); color: #cbd5e1; border: 1px solid rgba(148,163,184,.3); }
+  .grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: #111827; border: 1px solid #1f2937; border-radius: 10px; overflow: hidden; }
+  .card-h { padding: 10px 14px; border-bottom: 1px solid #1f2937; font-size: 13px; font-weight: 600; color: #38bdf8; display: flex; justify-content: space-between; }
+  .screen { position: relative; background: #020617; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
+  .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .dot { position: absolute; width: 22px; height: 22px; border: 3px solid #ef4444; background: rgba(239,68,68,.25); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; display: none; box-shadow: 0 0 12px #ef4444; }
+  .meta { padding: 10px 14px; font-size: 12px; color: #94a3b8; border-top: 1px solid #1f2937; word-break: break-all; }
+  .logs { padding: 10px 14px; font-family: monospace; font-size: 12px; line-height: 1.5; max-height: 520px; overflow-y: auto; white-space: pre-wrap; color: #cbd5e1; }
+  .url-box { color: #4ade80; font-weight: 600; margin-top: 4px; display: block; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <div>
+      <strong>🎥 Live Chrome Preview</strong>
+      <span id="statusText" style="margin-left:10px;color:#94a3b8;font-size:13px;">Idle</span>
+    </div>
+    <span id="activeBadge" class="badge off">IDLE</span>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <div class="card-h">
+        <span>Browser Viewport (1280×720)</span>
+        <span id="clickInfo" style="color:#f87171;">No click yet</span>
+      </div>
+      <div class="screen">
+        <img id="frame" src="/live/frame" alt="Waiting for browser frame..." />
+        <div id="dot" class="dot"></div>
+      </div>
+      <div class="meta">
+        <div><strong>Page URL:</strong> <span id="pageUrl">-</span></div>
+        <div style="margin-top:6px;"><strong>Captured R2 URL:</strong> <span id="capturedUrl" class="url-box">-</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-h"><span>Live Logs</span><span id="reqId">-</span></div>
+      <div id="logs" class="logs">Waiting for requests...</div>
+    </div>
+  </div>
+<script>
+  const frame = document.getElementById('frame');
+  const dot = document.getElementById('dot');
+  const statusText = document.getElementById('statusText');
+  const activeBadge = document.getElementById('activeBadge');
+  const clickInfo = document.getElementById('clickInfo');
+  const pageUrl = document.getElementById('pageUrl');
+  const capturedUrl = document.getElementById('capturedUrl');
+  const logsEl = document.getElementById('logs');
+  const reqIdEl = document.getElementById('reqId');
+
+  async function poll() {
+    try {
+      const res = await fetch('/live/state', { cache: 'no-store' });
+      const data = await res.json();
+      statusText.textContent = data.status || 'Idle';
+      reqIdEl.textContent = data.reqId || '-';
+      pageUrl.textContent = data.currentUrl || '-';
+      capturedUrl.textContent = data.capturedUrl || '-';
+      activeBadge.textContent = data.active ? 'RUNNING' : 'IDLE';
+      activeBadge.className = 'badge ' + (data.active ? 'on' : 'off');
+      if (data.lastClick) {
+        clickInfo.textContent = 'Clicked [' + data.lastClick.id + '] (' + Math.round(data.lastClick.x) + ',' + Math.round(data.lastClick.y) + ')';
+        dot.style.left = ((data.lastClick.x / 1280) * 100) + '%';
+        dot.style.top = ((data.lastClick.y / 720) * 100) + '%';
+        dot.style.display = 'block';
+      } else {
+        clickInfo.textContent = 'No click yet';
+        dot.style.display = 'none';
+      }
+      if (Array.isArray(data.logs) && data.logs.length) {
+        logsEl.textContent = data.logs.join('\\n');
+        logsEl.scrollTop = logsEl.scrollHeight;
+      }
+      frame.src = '/live/frame?t=' + Date.now();
+    } catch {}
+  }
+  poll();
+  setInterval(poll, 700);
+</script>
+</body>
+</html>`);
+});
+
+app.get('/live/state', (req, res) => {
+    res.json({
+        active: liveState.active,
+        reqId: liveState.reqId,
+        currentUrl: liveState.currentUrl,
+        status: liveState.status,
+        lastClick: liveState.lastClick,
+        capturedUrl: liveState.capturedUrl,
+        frameUpdatedAt: liveState.frameUpdatedAt,
+        logs: liveState.logs
+    });
+});
+
+app.get('/live/frame', (req, res) => {
+    if (!liveState.frame) {
+        return res.status(204).end();
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(liveState.frame);
+});
+
+// =========================================================================
+// SCRAPING & RESOLVING
+// =========================================================================
 
 async function searchContent(query, reqId) {
     const searchUrl = `https://cinesubz.lk/?s=${encodeURIComponent(query)}`;
@@ -415,6 +581,10 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
     return { type: isEpisode ? 'episode' : 'movie', movie: movieMeta, downloads };
 }
 
+// =========================================================================
+// BROWSER LAUNCH & CLICK (NO REDIRECT BLOCKING)
+// =========================================================================
+
 async function launchRealChrome(reqId, tag = 'BROWSER') {
     const isLinux = process.platform === 'linux';
     const launchFlags = isLinux
@@ -460,19 +630,20 @@ async function launchRealChrome(reqId, tag = 'BROWSER') {
 }
 
 async function humanMove(page, targetX, targetY) {
-    const steps = randInt(14, 28);
-    const startX = randInt(120, Math.max(200, WIN_W - 200));
-    const startY = randInt(120, Math.max(200, WIN_H - 200));
+    const steps = randInt(12, 22);
+    const startX = randInt(120, WIN_W - 200);
+    const startY = randInt(120, WIN_H - 200);
     for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-        const x = startX + (targetX - startX) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 4);
-        const y = startY + (targetY - startY) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 4);
+        const x = startX + (targetX - startX) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 3);
+        const y = startY + (targetY - startY) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 3);
         await page.mouse.move(x, y);
-        await delay(randInt(8, 22));
+        await delay(randInt(8, 18));
     }
 }
 
+// Redirects are NOT blocked here — only webdriver masking
 async function installPreloadHardening(client) {
     await client.send('Page.enable');
     await client.send('Page.addScriptToEvaluateOnNewDocument', {
@@ -482,14 +653,6 @@ async function installPreloadHardening(client) {
                 try { Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'], configurable: true }); } catch {}
                 try { if (!window.chrome) window.chrome = { runtime: {} }; } catch {}
                 try { Object.defineProperty(window, 'DisableDevtool', { configurable: true, get() { return () => {}; }, set() {} }); } catch {}
-                const nativeOpen = window.open;
-                window.open = function(url, target, features) {
-                    if (typeof url === 'string' && (url.includes('cloudflarestorage') || url.includes('X-Amz') || url.includes('r2.dev') || url.includes('csplayer'))) {
-                        window.location.assign(url);
-                        return window;
-                    }
-                    return nativeOpen.call(this, url, target, features);
-                };
             })();
         `
     });
@@ -497,10 +660,10 @@ async function installPreloadHardening(client) {
 
 async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BROWSER') {
     const decoyList = Array.from(decoyIds);
-    for (let attempt = 1; attempt <= 8; attempt++) {
+    for (let attempt = 1; attempt <= 6; attempt++) {
         const scan = await page.evaluate((decoys) => {
             const decoySet = new Set(decoys);
-            const rawNodes = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, #dl-links [role="button"], a[href*="download"], button[id*="download"]'));
+            const rawNodes = Array.from(document.querySelectorAll('#dl-links a, #dl-links button, a.direct-download, button.direct-download'));
             const scored = [];
             for (const el of rawNodes) {
                 const id = (el.id || '').trim();
@@ -510,13 +673,24 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
                 const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
                 const href = (el.getAttribute('href') || '').trim();
                 const cls = typeof el.className === 'string' ? el.className : '';
-                if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none' || Number(style.opacity || 1) < 0.25 || el.getAttribute('aria-hidden') === 'true' || rect.width < 45 || rect.height < 22 || rect.right < 0 || rect.bottom < 0) continue;
+                if (
+                    style.display === 'none' ||
+                    style.visibility === 'hidden' ||
+                    style.pointerEvents === 'none' ||
+                    Number(style.opacity || 1) < 0.25 ||
+                    el.getAttribute('aria-hidden') === 'true' ||
+                    rect.width < 45 ||
+                    rect.height < 22 ||
+                    rect.right < 0 ||
+                    rect.bottom < 0
+                ) continue;
                 const blob = `${id} ${cls} ${text} ${href}`.toLowerCase();
                 if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy/.test(blob)) continue;
                 let score = 0;
                 if (el.closest('#dl-links')) score += 40;
                 if (/direct-download/.test(cls)) score += 35;
-                if (/direct\s*download|download\s*now|download/i.test(text)) score += 30;
+                if (/direct\s*download\s*server\s*1/i.test(text)) score += 35;
+                else if (/direct\s*download|download\s*now|download/i.test(text)) score += 25;
                 if (/r2|cloudflare|server|mirror|mp4|mkv|zip/i.test(blob)) score += 20;
                 if (href && !href.startsWith('#') && !href.startsWith('javascript:')) score += 15;
                 if (/fast|vip|turbo/i.test(text)) score -= 25;
@@ -524,22 +698,36 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
             }
             scored.sort((a, b) => b.score - a.score);
             const best = scored[0];
-            if (!best) return { found: false };
+            if (!best) return { found: false, total: rawNodes.length };
             best.el.scrollIntoView({ block: 'center', behavior: 'instant' });
             const r = best.el.getBoundingClientRect();
-            return { found: true, score: best.score, id: best.id, text: best.text, href: best.href, x: r.left + r.width * (0.35 + Math.random() * 0.3), y: r.top + r.height * (0.35 + Math.random() * 0.3) };
+            return {
+                found: true,
+                total: rawNodes.length,
+                score: best.score,
+                id: best.id,
+                text: best.text,
+                href: best.href,
+                x: r.left + r.width / 2,
+                y: r.top + r.height / 2
+            };
         }, decoyList);
 
         if (scan.found) {
-            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text}`);
+            liveState.lastClick = { id: scan.id, text: scan.text, x: scan.x, y: scan.y, href: scan.href };
+            await captureLiveFrame(page, reqId, `Clicking ${scan.text}`);
+            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text} -> ${scan.href || '(js)'}`);
             await humanMove(page, scan.x, scan.y);
             await delay(randInt(100, 220));
             await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
             await delay(randInt(75, 165));
             await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
+            await delay(700);
+            await captureLiveFrame(page, reqId, `Clicked ${scan.text}`);
             return scan;
         }
-        await delay(randInt(1500, 2600));
+        await captureLiveFrame(page, reqId, `Scanning buttons (${attempt}/6)...`);
+        await delay(randInt(1400, 2200));
     }
     return null;
 }
@@ -549,12 +737,14 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
         if (!candidateUrl || getUrl()) return;
         if (isPresignedR2Url(candidateUrl)) {
             setUrl(candidateUrl);
+            liveState.capturedUrl = candidateUrl;
             log(`${tag}:${reqId}`, `🎯 ${sourceLabel} R2 URL captured.`);
             return;
         }
         const check = await verifyLinkSizeOver200MB(candidateUrl, page.url(), reqId, tag);
         if (check.ok && !getUrl()) {
             setUrl(check.url);
+            liveState.capturedUrl = check.url;
             log(`${tag}:${reqId}`, `🎯 ${sourceLabel} verified (${check.reason}).`);
         }
     };
@@ -574,6 +764,7 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
         const url = request.url();
         if (isPresignedR2Url(url) && !getUrl()) {
             setUrl(url);
+            liveState.capturedUrl = url;
             log(`${tag}:${reqId}`, `🎯 R2/S3 request URL captured.`);
         }
     });
@@ -610,10 +801,18 @@ async function getUltimateR2Link(driveUrl, reqId) {
     let browser;
     let ultimateMediaUrl = null;
 
+    liveState.active = true;
+    liveState.reqId = reqId;
+    liveState.currentUrl = driveUrl;
+    liveState.status = 'Launching Chrome...';
+    liveState.lastClick = null;
+    liveState.capturedUrl = null;
+
     try {
         const connection = await launchRealChrome(reqId, 'BROWSER');
         browser = connection.browser;
         const page = connection.page;
+        await page.setViewport({ width: WIN_W, height: WIN_H });
         const client = await page.target().createCDPSession();
 
         await installPreloadHardening(client);
@@ -621,22 +820,30 @@ async function getUltimateR2Link(driveUrl, reqId) {
 
         log(`BROWSER:${reqId}`, `🌐 Opening: ${driveUrl}`);
         await page.goto(driveUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await captureLiveFrame(page, reqId, 'Page loaded');
 
         for (let i = 0; i < 20; i++) {
             if (ultimateMediaUrl) break;
             const title = await page.title().catch(() => '');
-            if (title && !title.toLowerCase().includes('loading')) break;
+            await captureLiveFrame(page, reqId, `Waiting for page (${i + 1}s)...`);
+            if (title && !title.toLowerCase().includes('loading')) {
+                log(`BROWSER:${reqId}`, `✅ Page ready: ${title}`);
+                break;
+            }
             await delay(randInt(800, 1400));
         }
 
         await page.mouse.wheel({ deltaY: randInt(90, 220) }).catch(() => {});
-        await delay(randInt(1600, 3100));
+        await delay(randInt(1400, 2600));
+        await captureLiveFrame(page, reqId, 'Ready to click');
 
         await clickRealDownloadButton(page, client, DECOY_IDS, reqId, 'BROWSER');
 
         for (let second = 1; second <= 45; second++) {
+            await captureLiveFrame(page, reqId, `Polling for R2 URL (${second}/45s)...`);
             if (ultimateMediaUrl) {
                 log(`BROWSER:${reqId}`, `🎉 R2 link captured after ${second}s.`);
+                liveState.status = 'Captured R2 URL!';
                 break;
             }
             if (second % 10 === 0) {
@@ -646,7 +853,9 @@ async function getUltimateR2Link(driveUrl, reqId) {
         }
     } catch (error) {
         log(`BROWSER-ERR:${reqId}`, `💥 Exception: ${error.stack || error.message}`);
+        liveState.status = `Error: ${error.message}`;
     } finally {
+        liveState.active = false;
         if (browser) { try { await browser.close(); } catch {} }
         if (profile.cleanup && profile.dir) cleanupDirSafe(profile.dir);
     }
@@ -660,6 +869,10 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
     let browser;
     const finalResults = [];
 
+    liveState.active = true;
+    liveState.reqId = reqId;
+    liveState.status = 'Running TV batch...';
+
     try {
         const connection = await launchRealChrome(reqId, 'TV-BROWSER');
         browser = connection.browser;
@@ -670,6 +883,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
                 const state = { task, page: null, client: null, ultimateMediaUrl: null };
                 try {
                     const page = await browser.newPage();
+                    await page.setViewport({ width: WIN_W, height: WIN_H });
                     const client = await page.target().createCDPSession();
                     state.page = page;
                     state.client = client;
@@ -710,6 +924,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
             }
         }
     } finally {
+        liveState.active = false;
         if (browser) { try { await browser.close(); } catch {} }
         if (profile.cleanup && profile.dir) cleanupDirSafe(profile.dir);
     }
@@ -723,6 +938,7 @@ app.get('/', (req, res) => {
     res.json({
         status: 'online',
         baseUrl,
+        livePreview: `${baseUrl}/live`,
         endpoints: {
             search: `${baseUrl}/search?q=spider-man`,
             infoAndQualities: `${baseUrl}/qualities?url=MOVIE_OR_TVSHOW_URL`,
@@ -816,5 +1032,5 @@ app.get('/download', async (req, res) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-    log('SYSTEM', `🚀 Server running on port ${PORT} (Drive: ${DRIVE_HOST})`);
+    log('SYSTEM', `🚀 Server running on port ${PORT} | Live Preview: /live`);
 });
