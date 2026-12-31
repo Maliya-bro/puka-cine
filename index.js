@@ -92,9 +92,6 @@ const CHROME_FLAGS = [
 
 const BASE_PROFILE_DIR = path.join(os.tmpdir(), 'cs-real-profile');
 
-// =========================================================================
-// LIVE PREVIEW STATE
-// =========================================================================
 const liveState = {
     active: false,
     reqId: null,
@@ -109,9 +106,8 @@ const liveState = {
 
 function pushLiveLog(tag, msg) {
     const time = new Date().toISOString().split('T')[1].split('.')[0];
-    const line = `[${time}] [${tag}] ${msg}`;
-    liveState.logs.push(line);
-    if (liveState.logs.length > 80) liveState.logs.shift();
+    liveState.logs.push(`[${time}] [${tag}] ${msg}`);
+    if (liveState.logs.length > 100) liveState.logs.shift();
 }
 
 const log = (tag, msg) => {
@@ -120,14 +116,38 @@ const log = (tag, msg) => {
     pushLiveLog(tag, msg);
 };
 
+async function startScreencast(client, page, reqId) {
+    try {
+        await client.send('Page.startScreencast', {
+            format: 'jpeg',
+            quality: 60,
+            maxWidth: 1280,
+            maxHeight: 720,
+            everyNthFrame: 1
+        });
+        client.on('Page.screencastFrame', async (evt) => {
+            try {
+                liveState.frame = Buffer.from(evt.data, 'base64');
+                liveState.frameUpdatedAt = Date.now();
+                liveState.currentUrl = page.url();
+                await client.send('Page.screencastFrameAck', { sessionId: evt.sessionId });
+            } catch {}
+        });
+    } catch (e) {
+        log(`LIVE:${reqId}`, `Screencast fallback: ${e.message}`);
+    }
+}
+
 async function captureLiveFrame(page, reqId, label = '') {
+    if (label) liveState.status = label;
     if (!page) return;
     try {
-        const buf = await page.screenshot({ type: 'jpeg', quality: 65 });
-        liveState.frame = buf;
-        liveState.frameUpdatedAt = Date.now();
         liveState.currentUrl = page.url();
-        if (label) liveState.status = label;
+        const buf = await page.screenshot({ type: 'jpeg', quality: 60 });
+        if (buf && buf.length > 500) {
+            liveState.frame = buf;
+            liveState.frameUpdatedAt = Date.now();
+        }
     } catch {}
 }
 
@@ -194,6 +214,7 @@ function cleanupDirSafe(dirPath) {
 function isPresignedR2Url(url) {
     if (!url || typeof url !== 'string' || !url.startsWith('http')) return false;
     const lower = url.toLowerCase();
+    if (lower.includes('zedacloud.xyz')) return false;
     return (
         lower.includes('r2.cloudflarestorage.com') ||
         (lower.includes('cloudflarestorage.com') && lower.includes('x-amz-signature')) ||
@@ -203,28 +224,17 @@ function isPresignedR2Url(url) {
 
 async function verifyLinkSizeOver200MB(candidateUrl, refererUrl, reqId, tag = 'VERIFY') {
     if (!candidateUrl || !candidateUrl.startsWith('http')) return { ok: false, url: candidateUrl };
+    const lower = candidateUrl.toLowerCase();
+    if (lower.includes('zedacloud.xyz')) {
+        log(`${tag}:${reqId}`, `⚠️ Rejected zedacloud link`);
+        return { ok: false, url: candidateUrl, bytes: 0, reason: 'zedacloud' };
+    }
+
     const minBytes = 200 * 1024 * 1024;
     const headers = {
         ...COMMON_HEADERS,
         ...(refererUrl ? { 'Referer': refererUrl } : {})
     };
-
-    try {
-        const headRes = await axios.head(candidateUrl, {
-            headers,
-            timeout: 15000,
-            maxRedirects: 8,
-            validateStatus: () => true
-        });
-        const finalUrl = headRes.request?.res?.responseUrl || candidateUrl;
-        if (isPresignedR2Url(finalUrl)) {
-            return { ok: true, url: finalUrl, bytes: null, reason: 'redirect-r2' };
-        }
-        const cl = Number(headRes.headers?.['content-length'] || 0);
-        if (cl >= minBytes) {
-            return { ok: true, url: finalUrl, bytes: cl, reason: 'head-size' };
-        }
-    } catch {}
 
     try {
         const getRes = await axios.get(candidateUrl, {
@@ -242,13 +252,16 @@ async function verifyLinkSizeOver200MB(candidateUrl, refererUrl, reqId, tag = 'V
             : Number(getRes.headers?.['content-length'] || 0);
         getRes.data?.destroy?.();
 
-        if (isPresignedR2Url(finalUrl)) {
-            return { ok: true, url: finalUrl, bytes: totalBytes || null, reason: 'get-redirect-r2' };
+        if (isPresignedR2Url(finalUrl) && totalBytes >= minBytes) {
+            return { ok: true, url: finalUrl, bytes: totalBytes, reason: 'r2+200mb' };
+        }
+        if (isPresignedR2Url(finalUrl) && totalBytes === 0) {
+            return { ok: true, url: finalUrl, bytes: null, reason: 'r2-no-size' };
         }
         if (totalBytes >= minBytes) {
-            return { ok: true, url: finalUrl, bytes: totalBytes, reason: 'get-size' };
+            return { ok: true, url: finalUrl, bytes: totalBytes, reason: '200mb+' };
         }
-        log(`${tag}:${reqId}`, `⚠️ Rejected link (<200MB): ${Math.round(totalBytes / 1024 / 1024)}MB`);
+        log(`${tag}:${reqId}`, `⚠️ Rejected (${Math.round(totalBytes / 1024 / 1024)}MB < 200MB): ${finalUrl.slice(0, 80)}`);
         return { ok: false, url: finalUrl, bytes: totalBytes, reason: 'too-small' };
     } catch (err) {
         log(`${tag}:${reqId}`, `⚠️ Verify failed: ${err.message}`);
@@ -272,10 +285,6 @@ app.use((req, res, next) => {
     });
     next();
 });
-
-// =========================================================================
-// LIVE PREVIEW ENDPOINTS
-// =========================================================================
 
 app.get('/live', (req, res) => {
     res.send(`<!DOCTYPE html>
@@ -341,6 +350,7 @@ app.get('/live', (req, res) => {
   const capturedUrl = document.getElementById('capturedUrl');
   const logsEl = document.getElementById('logs');
   const reqIdEl = document.getElementById('reqId');
+  let lastTs = 0;
 
   async function poll() {
     try {
@@ -357,19 +367,21 @@ app.get('/live', (req, res) => {
         dot.style.left = ((data.lastClick.x / 1280) * 100) + '%';
         dot.style.top = ((data.lastClick.y / 720) * 100) + '%';
         dot.style.display = 'block';
-      } else {
-        clickInfo.textContent = 'No click yet';
-        dot.style.display = 'none';
       }
       if (Array.isArray(data.logs) && data.logs.length) {
         logsEl.textContent = data.logs.join('\\n');
         logsEl.scrollTop = logsEl.scrollHeight;
       }
-      frame.src = '/live/frame?t=' + Date.now();
+      if (data.frameUpdatedAt && data.frameUpdatedAt !== lastTs) {
+        lastTs = data.frameUpdatedAt;
+        const nextImg = new Image();
+        nextImg.onload = () => { frame.src = nextImg.src; };
+        nextImg.src = '/live/frame?t=' + data.frameUpdatedAt;
+      }
     } catch {}
   }
   poll();
-  setInterval(poll, 700);
+  setInterval(poll, 350);
 </script>
 </body>
 </html>`);
@@ -389,21 +401,14 @@ app.get('/live/state', (req, res) => {
 });
 
 app.get('/live/frame', (req, res) => {
-    if (!liveState.frame) {
-        return res.status(204).end();
-    }
+    if (!liveState.frame) return res.status(204).end();
     res.setHeader('Content-Type', 'image/jpeg');
     res.setHeader('Cache-Control', 'no-store');
     res.send(liveState.frame);
 });
 
-// =========================================================================
-// SCRAPING & RESOLVING
-// =========================================================================
-
 async function searchContent(query, reqId) {
     const searchUrl = `https://cinesubz.lk/?s=${encodeURIComponent(query)}`;
-    log(`SEARCH:${reqId}`, `🔍 Fetching URL: ${searchUrl}`);
     const { data } = await axios.get(searchUrl, {
         headers: { ...COMMON_HEADERS, 'Referer': 'https://cinesubz.lk/', 'Sec-Fetch-Site': 'none' },
         timeout: 30000
@@ -421,13 +426,11 @@ async function searchContent(query, reqId) {
             results.push({ title, type, url });
         }
     });
-    log(`SEARCH:${reqId}`, `✅ Found ${results.length} results for "${query}"`);
     return results;
 }
 
 async function resolveZtLink(ztLinkUrl, reqId, refererUrl = 'https://cinesubz.lk/') {
     if (!safeUrl(ztLinkUrl)) return null;
-    log(`ZT-RESOLVE:${reqId}`, `⏳ Fetching ZT redirect page: ${ztLinkUrl}`);
     try {
         const { data } = await axios.get(ztLinkUrl, {
             headers: { ...COMMON_HEADERS, 'Referer': refererUrl },
@@ -462,15 +465,13 @@ async function resolveZtLink(ztLinkUrl, reqId, refererUrl = 'https://cinesubz.lk
         else if (driveUrl.includes('.mkv') && !driveUrl.includes('?ext=')) driveUrl = driveUrl.replace('.mkv', '?ext=mkv');
         else if (driveUrl.includes('.zip') && !driveUrl.includes('?ext=')) driveUrl = driveUrl.replace('.zip', '?ext=zip');
         return driveUrl;
-    } catch (err) {
-        log(`ZT-RESOLVE:${reqId}`, `⚠️ Failed to resolve ${ztLinkUrl}: ${err.message}`);
+    } catch {
         return null;
     }
 }
 
 async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEpisodes = false) {
     if (!safeUrl(targetUrl)) throw new Error('Invalid content URL.');
-    log(`INFO:${reqId}`, `🎞️  Fetching full details: ${targetUrl}`);
     const { data } = await axios.get(targetUrl, {
         headers: { ...COMMON_HEADERS, 'Referer': 'https://cinesubz.lk/' },
         timeout: 30000
@@ -487,16 +488,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
         const ogImage = $('meta[property="og:image"]').last().attr('content');
         if (ogImage && ogImage.startsWith('http') && !ogImage.includes('loho.png')) poster = ogImage.trim();
     }
-    if (!poster) {
-        $('script[type="application/ld+json"]').each((i, el) => {
-            if (poster) return;
-            try {
-                const match = ($(el).html() || '').match(/"thumbnailUrl"\s*:\s*"([^"]+)"/);
-                if (match && match[1]) poster = match[1].replace(/\\\//g, '/');
-            } catch {}
-        });
-    }
-
     const descClone = $('.details-desc').first().clone();
     descClone.find('br').replaceWith('\n');
     const synopsis = descClone.text().split('\n').map(l => l.trim()).filter(Boolean).join('\n\n') || null;
@@ -581,10 +572,6 @@ async function getPageInfoAndQualities(targetUrl, reqId, baseUrl = '', includeEp
     return { type: isEpisode ? 'episode' : 'movie', movie: movieMeta, downloads };
 }
 
-// =========================================================================
-// BROWSER LAUNCH & CLICK (NO REDIRECT BLOCKING)
-// =========================================================================
-
 async function launchRealChrome(reqId, tag = 'BROWSER') {
     const isLinux = process.platform === 'linux';
     const launchFlags = isLinux
@@ -598,10 +585,6 @@ async function launchRealChrome(reqId, tag = 'BROWSER') {
         : CHROME_FLAGS;
 
     const chromeExe = isLinux ? '/usr/bin/google-chrome' : CHROME_PATH;
-    if (!chromeExe || !fs.existsSync(chromeExe)) {
-        throw new Error(`Google Chrome not found at ${chromeExe || 'default paths'}.`);
-    }
-
     const connectOpts = isLinux
         ? {
             headless: false,
@@ -622,7 +605,6 @@ async function launchRealChrome(reqId, tag = 'BROWSER') {
             log(`${tag}:${reqId}`, `🤖 Launching Chrome (${chromeExe}) [attempt ${attempt}]...`);
             return await connect(connectOpts);
         } catch (err) {
-            log(`${tag}-ERR:${reqId}`, `⚠️ Connect failed on attempt ${attempt}: ${err.message}`);
             if (attempt === 2) throw err;
             await delay(1500);
         }
@@ -630,20 +612,17 @@ async function launchRealChrome(reqId, tag = 'BROWSER') {
 }
 
 async function humanMove(page, targetX, targetY) {
-    const steps = randInt(12, 22);
+    const steps = randInt(10, 18);
     const startX = randInt(120, WIN_W - 200);
     const startY = randInt(120, WIN_H - 200);
     for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-        const x = startX + (targetX - startX) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 3);
-        const y = startY + (targetY - startY) * ease + (i === steps ? 0 : (Math.random() - 0.5) * 3);
-        await page.mouse.move(x, y);
-        await delay(randInt(8, 18));
+        await page.mouse.move(startX + (targetX - startX) * ease, startY + (targetY - startY) * ease);
+        await delay(randInt(8, 16));
     }
 }
 
-// Redirects are NOT blocked here — only webdriver masking
 async function installPreloadHardening(client) {
     await client.send('Page.enable');
     await client.send('Page.addScriptToEvaluateOnNewDocument', {
@@ -679,31 +658,29 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
                     style.pointerEvents === 'none' ||
                     Number(style.opacity || 1) < 0.25 ||
                     el.getAttribute('aria-hidden') === 'true' ||
-                    rect.width < 45 ||
-                    rect.height < 22 ||
+                    rect.width < 60 ||
+                    rect.height < 26 ||
                     rect.right < 0 ||
                     rect.bottom < 0
                 ) continue;
                 const blob = `${id} ${cls} ${text} ${href}`.toLowerCase();
-                if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy/.test(blob)) continue;
+                if (/telegram|sponsor|promo|ads|adserver|popunder|fake|decoy|zedacloud/.test(blob)) continue;
                 let score = 0;
-                if (el.closest('#dl-links')) score += 40;
-                if (/direct-download/.test(cls)) score += 35;
-                if (/direct\s*download\s*server\s*1/i.test(text)) score += 35;
-                else if (/direct\s*download|download\s*now|download/i.test(text)) score += 25;
-                if (/r2|cloudflare|server|mirror|mp4|mkv|zip/i.test(blob)) score += 20;
+                if (el.closest('#dl-links')) score += 60;
+                if (/direct-download/.test(cls)) score += 45;
+                if (/direct\s*download\s*server\s*1/i.test(text)) score += 50;
+                else if (/direct\s*download|download\s*now/i.test(text)) score += 30;
+                if (/r2|cloudflare/i.test(blob)) score += 25;
                 if (href && !href.startsWith('#') && !href.startsWith('javascript:')) score += 15;
-                if (/fast|vip|turbo/i.test(text)) score -= 25;
                 scored.push({ el, score, id: id || '(no-id)', text: text || '(no-text)', href });
             }
             scored.sort((a, b) => b.score - a.score);
             const best = scored[0];
-            if (!best) return { found: false, total: rawNodes.length };
+            if (!best) return { found: false };
             best.el.scrollIntoView({ block: 'center', behavior: 'instant' });
             const r = best.el.getBoundingClientRect();
             return {
                 found: true,
-                total: rawNodes.length,
                 score: best.score,
                 id: best.id,
                 text: best.text,
@@ -716,11 +693,10 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
         if (scan.found) {
             liveState.lastClick = { id: scan.id, text: scan.text, x: scan.x, y: scan.y, href: scan.href };
             await captureLiveFrame(page, reqId, `Clicking ${scan.text}`);
-            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text} -> ${scan.href || '(js)'}`);
+            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text}`);
             await humanMove(page, scan.x, scan.y);
-            await delay(randInt(100, 220));
             await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
-            await delay(randInt(75, 165));
+            await delay(randInt(80, 150));
             await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
             await delay(700);
             await captureLiveFrame(page, reqId, `Clicked ${scan.text}`);
@@ -772,9 +748,6 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
     page.on('response', async response => {
         const url = response.url();
         const status = response.status();
-        if ((url.includes('csplayer') || url.includes('drive') || url.includes('api')) && status >= 400) {
-            log(`NET-ERR:${reqId}`, `${status} ${url}`);
-        }
         if (getUrl()) return;
         const headers = response.headers();
         const location = headers.location || '';
@@ -816,6 +789,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
         const client = await page.target().createCDPSession();
 
         await installPreloadHardening(client);
+        await startScreencast(client, page, reqId);
         attachCaptureListeners(browser, page, client, reqId, () => ultimateMediaUrl, (u) => { ultimateMediaUrl = u; }, 'CAPTURE');
 
         log(`BROWSER:${reqId}`, `🌐 Opening: ${driveUrl}`);
@@ -825,24 +799,17 @@ async function getUltimateR2Link(driveUrl, reqId) {
         for (let i = 0; i < 20; i++) {
             if (ultimateMediaUrl) break;
             const title = await page.title().catch(() => '');
-            await captureLiveFrame(page, reqId, `Waiting for page (${i + 1}s)...`);
-            if (title && !title.toLowerCase().includes('loading')) {
-                log(`BROWSER:${reqId}`, `✅ Page ready: ${title}`);
-                break;
-            }
+            if (title && !title.toLowerCase().includes('loading')) break;
             await delay(randInt(800, 1400));
         }
 
         await page.mouse.wheel({ deltaY: randInt(90, 220) }).catch(() => {});
-        await delay(randInt(1400, 2600));
-        await captureLiveFrame(page, reqId, 'Ready to click');
+        await delay(randInt(1400, 2400));
 
         await clickRealDownloadButton(page, client, DECOY_IDS, reqId, 'BROWSER');
 
         for (let second = 1; second <= 45; second++) {
-            await captureLiveFrame(page, reqId, `Polling for R2 URL (${second}/45s)...`);
             if (ultimateMediaUrl) {
-                log(`BROWSER:${reqId}`, `🎉 R2 link captured after ${second}s.`);
                 liveState.status = 'Captured R2 URL!';
                 break;
             }
@@ -852,7 +819,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
             await delay(1000);
         }
     } catch (error) {
-        log(`BROWSER-ERR:${reqId}`, `💥 Exception: ${error.stack || error.message}`);
+        log(`BROWSER-ERR:${reqId}`, `💥 Exception: ${error.message}`);
         liveState.status = `Error: ${error.message}`;
     } finally {
         liveState.active = false;
@@ -868,7 +835,6 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
     const profile = process.platform === 'linux' ? { dir: null, cleanup: false } : prepareProfileDir();
     let browser;
     const finalResults = [];
-
     liveState.active = true;
     liveState.reqId = reqId;
     liveState.status = 'Running TV batch...';
@@ -912,11 +878,8 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
             for (const state of tabStates) {
                 if (state.page) { try { await state.page.close(); } catch {} }
                 finalResults.push({
-                    season: state.task.season,
-                    episode: state.task.episode,
-                    title: state.task.title,
-                    label: state.task.label,
-                    size: state.task.size,
+                    season: state.task.season, episode: state.task.episode, title: state.task.title,
+                    label: state.task.label, size: state.task.size,
                     driveUrl: normalizeDriveUrl(state.task.driveUrl),
                     downloadUrl: state.ultimateMediaUrl || null,
                     success: Boolean(state.ultimateMediaUrl)
@@ -935,16 +898,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
 
 app.get('/', (req, res) => {
     const baseUrl = `${req.protocol}://${req.get('host')}`;
-    res.json({
-        status: 'online',
-        baseUrl,
-        livePreview: `${baseUrl}/live`,
-        endpoints: {
-            search: `${baseUrl}/search?q=spider-man`,
-            infoAndQualities: `${baseUrl}/qualities?url=MOVIE_OR_TVSHOW_URL`,
-            download: `${baseUrl}/download?url=DRIVE_URL_OR_ZT_URL_OR_TVSHOW_URL`
-        }
-    });
+    res.json({ status: 'online', baseUrl, livePreview: `${baseUrl}/live` });
 });
 
 app.get('/search', async (req, res) => {
@@ -993,8 +947,7 @@ app.get('/download', async (req, res) => {
                     };
                 })
             );
-            const tasksToProcess = resolvedEpisodes.filter(Boolean);
-            const episodeResults = await extractTvBatchR2Links(tasksToProcess, req.reqId, 4);
+            const episodeResults = await extractTvBatchR2Links(resolvedEpisodes.filter(Boolean), req.reqId, 4);
             return res.json({ success: true, type: 'tvshow', title: showData.movie.title, season: selectedSeason.season, totalEpisodes: episodeResults.length, episodes: episodeResults });
         }
 
@@ -1026,7 +979,7 @@ app.get('/download', async (req, res) => {
 
         res.json({ success: true, type: 'movie', inputType, driveUrl, downloadUrl: finalLink });
     } catch (e) {
-        log(`ERR:${req.reqId}`, `Download pipeline failed: ${e.stack || e.message}`);
+        log(`ERR:${req.reqId}`, `Download pipeline failed: ${e.message}`);
         res.status(500).json({ success: false, error: e.message });
     }
 });
