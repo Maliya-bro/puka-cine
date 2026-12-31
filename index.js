@@ -104,6 +104,8 @@ const liveState = {
     logs: []
 };
 
+let liveCursor = { x: Math.round(WIN_W / 2), y: Math.round(WIN_H / 2), visible: false };
+
 function pushLiveLog(tag, msg) {
     const time = new Date().toISOString().split('T')[1].split('.')[0];
     liveState.logs.push(`[${time}] [${tag}] ${msg}`);
@@ -306,7 +308,7 @@ app.get('/live', (req, res) => {
   .card-h { padding: 10px 14px; border-bottom: 1px solid #1f2937; font-size: 13px; font-weight: 600; color: #38bdf8; display: flex; justify-content: space-between; }
   .screen { position: relative; background: #020617; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
   .screen img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .dot { position: absolute; width: 22px; height: 22px; border: 3px solid #ef4444; background: rgba(239,68,68,.25); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; display: none; box-shadow: 0 0 12px #ef4444; }
+  .dot { position: absolute; width: 22px; height: 22px; border: 3px solid #ef4444; background: rgba(239,68,68,.25); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; display: none; box-shadow: 0 0 12px #ef4444; transition: left 60ms linear, top 60ms linear; }
   .meta { padding: 10px 14px; font-size: 12px; color: #94a3b8; border-top: 1px solid #1f2937; word-break: break-all; }
   .logs { padding: 10px 14px; font-family: monospace; font-size: 12px; line-height: 1.5; max-height: 520px; overflow-y: auto; white-space: pre-wrap; color: #cbd5e1; }
   .url-box { color: #4ade80; font-weight: 600; margin-top: 4px; display: block; }
@@ -362,7 +364,12 @@ app.get('/live', (req, res) => {
       capturedUrl.textContent = data.capturedUrl || '-';
       activeBadge.textContent = data.active ? 'RUNNING' : 'IDLE';
       activeBadge.className = 'badge ' + (data.active ? 'on' : 'off');
-      if (data.lastClick) {
+      if (data.cursor && data.cursor.visible) {
+        clickInfo.textContent = (data.lastClick ? 'Target [' + data.lastClick.id + '] ' : '') + '(' + Math.round(data.cursor.x) + ',' + Math.round(data.cursor.y) + ')';
+        dot.style.left = ((data.cursor.x / 1280) * 100) + '%';
+        dot.style.top = ((data.cursor.y / 720) * 100) + '%';
+        dot.style.display = 'block';
+      } else if (data.lastClick) {
         clickInfo.textContent = 'Clicked [' + data.lastClick.id + '] (' + Math.round(data.lastClick.x) + ',' + Math.round(data.lastClick.y) + ')';
         dot.style.left = ((data.lastClick.x / 1280) * 100) + '%';
         dot.style.top = ((data.lastClick.y / 720) * 100) + '%';
@@ -381,7 +388,7 @@ app.get('/live', (req, res) => {
     } catch {}
   }
   poll();
-  setInterval(poll, 350);
+  setInterval(poll, 220);
 </script>
 </body>
 </html>`);
@@ -393,6 +400,7 @@ app.get('/live/state', (req, res) => {
         reqId: liveState.reqId,
         currentUrl: liveState.currentUrl,
         status: liveState.status,
+        cursor: liveCursor,
         lastClick: liveState.lastClick,
         capturedUrl: liveState.capturedUrl,
         frameUpdatedAt: liveState.frameUpdatedAt,
@@ -611,16 +619,66 @@ async function launchRealChrome(reqId, tag = 'BROWSER') {
     }
 }
 
-async function humanMove(page, targetX, targetY) {
-    const steps = randInt(10, 18);
-    const startX = randInt(120, WIN_W - 200);
-    const startY = randInt(120, WIN_H - 200);
+async function glideRealMouse(client, targetX, targetY) {
+    const startX = liveCursor.visible ? liveCursor.x : randInt(140, WIN_W - 220);
+    const startY = liveCursor.visible ? liveCursor.y : randInt(140, WIN_H - 220);
+
+    const ctrlX = (startX + targetX) / 2 + randInt(-140, 140);
+    const ctrlY = (startY + targetY) / 2 + randInt(-110, 110);
+    const steps = randInt(24, 38);
+
     for (let i = 1; i <= steps; i++) {
         const t = i / steps;
+        const inv = 1 - t;
         const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-        await page.mouse.move(startX + (targetX - startX) * ease, startY + (targetY - startY) * ease);
-        await delay(randInt(8, 16));
+        const bx = inv * inv * startX + 2 * inv * t * ctrlX + t * t * targetX;
+        const by = inv * inv * startY + 2 * inv * t * ctrlY + t * t * targetY;
+
+        const x = Math.max(2, Math.min(WIN_W - 2, (startX + (bx - startX) * ease) + (i === steps ? 0 : (Math.random() - 0.5) * 4)));
+        const y = Math.max(2, Math.min(WIN_H - 2, (startY + (by - startY) * ease) + (i === steps ? 0 : (Math.random() - 0.5) * 4)));
+
+        await client.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: Math.round(x),
+            y: Math.round(y),
+            button: 'none'
+        });
+
+        liveCursor = { x: Math.round(x), y: Math.round(y), visible: true };
+        await delay(randInt(10, 24));
     }
+}
+
+async function realMouseClick(page, client, x, y, meta, reqId, tag = 'BROWSER') {
+    const tx = Math.round(x);
+    const ty = Math.round(y);
+
+    liveState.lastClick = { id: meta.id, text: meta.text, x: tx, y: ty, href: meta.href };
+    await glideRealMouse(client, tx, ty);
+    await captureLiveFrame(page, reqId, `Hovering ${meta.text}`);
+    await delay(randInt(120, 240));
+
+    await client.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: tx,
+        y: ty,
+        button: 'left',
+        clickCount: 1,
+        buttons: 1
+    });
+    await delay(randInt(85, 175));
+    await client.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: tx,
+        y: ty,
+        button: 'left',
+        clickCount: 1,
+        buttons: 0
+    });
+
+    log(`${tag}:${reqId}`, `🖱️  Real mouse click at (${tx}, ${ty}) -> [${meta.id}] ${meta.text}`);
+    await delay(650);
+    await captureLiveFrame(page, reqId, `Clicked ${meta.text}`);
 }
 
 async function installPreloadHardening(client) {
@@ -691,15 +749,7 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
         }, decoyList);
 
         if (scan.found) {
-            liveState.lastClick = { id: scan.id, text: scan.text, x: scan.x, y: scan.y, href: scan.href };
-            await captureLiveFrame(page, reqId, `Clicking ${scan.text}`);
-            log(`${tag}:${reqId}`, `🖱️  Clicking [${scan.id}] (score ${scan.score}): ${scan.text}`);
-            await humanMove(page, scan.x, scan.y);
-            await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
-            await delay(randInt(80, 150));
-            await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: scan.x, y: scan.y, button: 'left', clickCount: 1 });
-            await delay(700);
-            await captureLiveFrame(page, reqId, `Clicked ${scan.text}`);
+            await realMouseClick(page, client, scan.x, scan.y, scan, reqId, tag);
             return scan;
         }
         await captureLiveFrame(page, reqId, `Scanning buttons (${attempt}/6)...`);
@@ -708,7 +758,7 @@ async function clickRealDownloadButton(page, client, decoyIds, reqId, tag = 'BRO
     return null;
 }
 
-function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, tag = 'CAPTURE') {
+function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, setFallback, tag = 'CAPTURE') {
     const acceptCandidate = async (candidateUrl, sourceLabel) => {
         if (!candidateUrl || getUrl()) return;
         if (isPresignedR2Url(candidateUrl)) {
@@ -718,10 +768,15 @@ function attachCaptureListeners(browser, page, client, reqId, getUrl, setUrl, ta
             return;
         }
         const check = await verifyLinkSizeOver200MB(candidateUrl, page.url(), reqId, tag);
-        if (check.ok && !getUrl()) {
-            setUrl(check.url);
-            liveState.capturedUrl = check.url;
-            log(`${tag}:${reqId}`, `🎯 ${sourceLabel} verified (${check.reason}).`);
+        if (check.ok) {
+            if (isPresignedR2Url(check.url) && !getUrl()) {
+                setUrl(check.url);
+                liveState.capturedUrl = check.url;
+                log(`${tag}:${reqId}`, `🎯 ${sourceLabel} verified R2 URL captured.`);
+            } else if (setFallback) {
+                setFallback(check.url);
+                log(`${tag}:${reqId}`, `ℹ️ Saved verified fallback URL (${check.reason}).`);
+            }
         }
     };
 
@@ -773,6 +828,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
     const profile = process.platform === 'linux' ? { dir: null, cleanup: false } : prepareProfileDir();
     let browser;
     let ultimateMediaUrl = null;
+    let fallbackMediaUrl = null;
 
     liveState.active = true;
     liveState.reqId = reqId;
@@ -780,6 +836,7 @@ async function getUltimateR2Link(driveUrl, reqId) {
     liveState.status = 'Launching Chrome...';
     liveState.lastClick = null;
     liveState.capturedUrl = null;
+    liveCursor.visible = false;
 
     try {
         const connection = await launchRealChrome(reqId, 'BROWSER');
@@ -790,7 +847,16 @@ async function getUltimateR2Link(driveUrl, reqId) {
 
         await installPreloadHardening(client);
         await startScreencast(client, page, reqId);
-        attachCaptureListeners(browser, page, client, reqId, () => ultimateMediaUrl, (u) => { ultimateMediaUrl = u; }, 'CAPTURE');
+        attachCaptureListeners(
+            browser,
+            page,
+            client,
+            reqId,
+            () => ultimateMediaUrl,
+            (u) => { ultimateMediaUrl = u; },
+            (u) => { if (!fallbackMediaUrl) fallbackMediaUrl = u; },
+            'CAPTURE'
+        );
 
         log(`BROWSER:${reqId}`, `🌐 Opening: ${driveUrl}`);
         await page.goto(driveUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -818,11 +884,19 @@ async function getUltimateR2Link(driveUrl, reqId) {
             }
             await delay(1000);
         }
+
+        if (!ultimateMediaUrl && fallbackMediaUrl) {
+            ultimateMediaUrl = fallbackMediaUrl;
+            liveState.capturedUrl = fallbackMediaUrl;
+            liveState.status = 'Captured verified fallback URL!';
+            log(`BROWSER:${reqId}`, `⚠️ Using verified fallback URL.`);
+        }
     } catch (error) {
         log(`BROWSER-ERR:${reqId}`, `💥 Exception: ${error.message}`);
         liveState.status = `Error: ${error.message}`;
     } finally {
         liveState.active = false;
+        liveCursor.visible = false;
         if (browser) { try { await browser.close(); } catch {} }
         if (profile.cleanup && profile.dir) cleanupDirSafe(profile.dir);
     }
@@ -846,7 +920,7 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
         for (let i = 0; i < tasks.length; i += batchSize) {
             const batch = tasks.slice(i, i + batchSize);
             const tabStates = await Promise.all(batch.map(async (task) => {
-                const state = { task, page: null, client: null, ultimateMediaUrl: null };
+                const state = { task, page: null, client: null, ultimateMediaUrl: null, fallbackMediaUrl: null };
                 try {
                     const page = await browser.newPage();
                     await page.setViewport({ width: WIN_W, height: WIN_H });
@@ -854,7 +928,16 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
                     state.page = page;
                     state.client = client;
                     await installPreloadHardening(client);
-                    attachCaptureListeners(browser, page, client, reqId, () => state.ultimateMediaUrl, (u) => { state.ultimateMediaUrl = u; }, 'TV-CAPTURE');
+                    attachCaptureListeners(
+                        browser,
+                        page,
+                        client,
+                        reqId,
+                        () => state.ultimateMediaUrl,
+                        (u) => { state.ultimateMediaUrl = u; },
+                        (u) => { if (!state.fallbackMediaUrl) state.fallbackMediaUrl = u; },
+                        'TV-CAPTURE'
+                    );
                     await page.goto(normalizeDriveUrl(task.driveUrl), { waitUntil: 'domcontentloaded', timeout: 60000 });
                 } catch (err) {
                     log(`TV-ERR:${reqId}`, `⚠️ [Load Error] ${task.name}: ${err.message}`);
@@ -877,17 +960,19 @@ async function extractTvBatchR2Links(tasks, reqId, batchSize = 4) {
 
             for (const state of tabStates) {
                 if (state.page) { try { await state.page.close(); } catch {} }
+                const chosenUrl = state.ultimateMediaUrl || state.fallbackMediaUrl || null;
                 finalResults.push({
                     season: state.task.season, episode: state.task.episode, title: state.task.title,
                     label: state.task.label, size: state.task.size,
                     driveUrl: normalizeDriveUrl(state.task.driveUrl),
-                    downloadUrl: state.ultimateMediaUrl || null,
-                    success: Boolean(state.ultimateMediaUrl)
+                    downloadUrl: chosenUrl,
+                    success: Boolean(chosenUrl)
                 });
             }
         }
     } finally {
         liveState.active = false;
+        liveCursor.visible = false;
         if (browser) { try { await browser.close(); } catch {} }
         if (profile.cleanup && profile.dir) cleanupDirSafe(profile.dir);
     }
@@ -947,7 +1032,8 @@ app.get('/download', async (req, res) => {
                     };
                 })
             );
-            const episodeResults = await extractTvBatchR2Links(resolvedEpisodes.filter(Boolean), req.reqId, 4);
+            const tasksToProcess = resolvedEpisodes.filter(Boolean);
+            const episodeResults = await extractTvBatchR2Links(tasksToProcess, req.reqId, 4);
             return res.json({ success: true, type: 'tvshow', title: showData.movie.title, season: selectedSeason.season, totalEpisodes: episodeResults.length, episodes: episodeResults });
         }
 
